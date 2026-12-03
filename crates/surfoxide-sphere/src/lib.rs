@@ -463,7 +463,6 @@ mod tests {
             tourbillons(&mut points, r);
             let before = relax::flipped_faces(&points, &faces).len();
             assert!(before > 50, "{before} retournés seulement");
-            let t = std::time::Instant::now();
             let rp = RelaxParams {
                 area_iterations: 50,
                 ..Default::default()
