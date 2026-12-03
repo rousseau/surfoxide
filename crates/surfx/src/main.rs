@@ -459,8 +459,14 @@ fn run_sphere(
     let secs = t0.elapsed().as_secs_f64();
     if let Some(x) = &relax {
         println!(
-            "relaxation : retournés {} → {} ({} tours), énergie {:.4e} → {:.4e} ({} pas)",
-            x.flipped_before, x.flipped_after_unfold, x.unfold_rounds, x.energy_before, x.energy_after, x.area_steps
+            "relaxation : retournés {} → {} après les calottes ({} tours) → {} après la descente, énergie {:.4e} → {:.4e} ({} pas)",
+            x.flipped_before,
+            x.flipped_after_unfold,
+            x.unfold_rounds,
+            x.flipped_after,
+            x.energy_before,
+            x.energy_after,
+            x.area_steps
         );
     }
     println!(
@@ -477,6 +483,7 @@ fn run_sphere(
         value["relax"] = serde_json::json!({
             "flipped_before": x.flipped_before,
             "flipped_after_unfold": x.flipped_after_unfold,
+            "flipped_after": x.flipped_after,
             "unfold_rounds": x.unfold_rounds,
             "energy_before": x.energy_before,
             "energy_after": x.energy_after,

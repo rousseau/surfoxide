@@ -433,7 +433,7 @@ mod tests {
 
     /// Tord trois calottes de demi-angle `r` (rotation autour de leur axe, d'autant plus forte qu'on est près du
     /// centre) : plis serrés en plusieurs endroits, comme les amas de retournés des cerveaux de plus de 33 SA.
-    fn tourbillons(points: &mut [V3], r: f64) {
+    pub(super) fn tourbillons(points: &mut [V3], r: f64) {
         for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -0.6, -0.8]] {
             for p in points.iter_mut() {
                 let u = [p[0] / 100.0, p[1] / 100.0, p[2] / 100.0];
@@ -490,5 +490,72 @@ mod tests {
         let reflected = TriMesh::new(s.vertices().to_vec(), faces).unwrap();
         let r = distortion(&bad, &reflected).unwrap();
         assert_eq!(r.flipped, bad.n_faces());
+    }
+}
+
+#[cfg(test)]
+mod essais {
+    use super::*;
+    use surfoxide_core::shapes::icosphere;
+
+    #[test]
+    #[ignore]
+    fn essai_enchevetrement() {
+        // Bruit tangentiel fort (plusieurs arêtes) dans des calottes : nappe emmêlée.
+        let s = icosphere(6, 100.0);
+        let (mut points, faces) = s.clone().into_parts();
+        let mut seed = 12345u64;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+        };
+        for (axis, r, amp) in [
+            ([0.0, 0.0, 1.0], 0.5, 4.0),
+            ([1.0, 0.0, 0.0], 0.3, 2.0),
+            ([0.0, 0.8, -0.6], 0.8, 8.0),
+        ] {
+            for p in points.iter_mut() {
+                let u = [p[0] / 100.0, p[1] / 100.0, p[2] / 100.0];
+                if dot(u, axis).clamp(-1.0, 1.0).acos() < r {
+                    let q = [p[0] + amp * rnd(), p[1] + amp * rnd(), p[2] + amp * rnd()];
+                    let n = norm(q);
+                    *p = [100.0 * q[0] / n, 100.0 * q[1] / n, 100.0 * q[2] / n];
+                }
+            }
+        }
+        let before = relax::flipped_faces(&points, &faces).len();
+        let t = std::time::Instant::now();
+        let rp = RelaxParams {
+            area_iterations: 20,
+            ..Default::default()
+        };
+        let rep = relax(&mut points, &faces, s.vertices(), 100.0, &rp);
+        eprintln!(
+            "{} sommets, {before} retournés : {rep:?}, {:.1} s",
+            points.len(),
+            t.elapsed().as_secs_f64()
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn essai_descente_seule() {
+        // Sans calottes : la descente doit déplier seule (aire signée prolongée sous ε t).
+        for r in [0.35, 1.0] {
+            let s = icosphere(5, 100.0);
+            let (mut points, faces) = s.clone().into_parts();
+            super::tests::tourbillons(&mut points, r);
+            let before = relax::flipped_faces(&points, &faces).len();
+            let t = std::time::Instant::now();
+            let rp = RelaxParams {
+                unfold_rounds: 0,
+                ..Default::default()
+            };
+            let rep = relax(&mut points, &faces, s.vertices(), 100.0, &rp);
+            eprintln!(
+                "r {r} : {before} retournés, {rep:?}, {:.1} s",
+                t.elapsed().as_secs_f64()
+            );
+        }
     }
 }

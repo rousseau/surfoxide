@@ -46,7 +46,7 @@ pub struct RelaxParams {
 impl Default for RelaxParams {
     fn default() -> Self {
         Self {
-            unfold_rounds: 30,
+            unfold_rounds: 10,
             area_iterations: 1000,
             area_tol: 1e-4,
             angle_weight: 0.1,
@@ -59,11 +59,18 @@ impl Default for RelaxParams {
 pub struct RelaxReport {
     pub flipped_before: usize,
     pub flipped_after_unfold: usize,
+    /// Retournés restant après la descente (qui déplie aussi ce que les calottes n'ont pas défait).
+    pub flipped_after: usize,
     pub unfold_rounds: usize,
     pub energy_before: f64,
     pub energy_after: f64,
     pub area_steps: usize,
 }
+
+/// Seuil ε (fraction de l'aire cible) sous lequel une face est traitée comme écrasée ou retournée.
+const SQUASH: f64 = 1e-3;
+/// Plafond du terme d'angle par face (MIPS − 2).
+const MIPS_CAP: f64 = 50.0;
 
 /// Faces retournées (orientation non positive vue de l'extérieur) d'une sphère centrée en 0.
 pub fn flipped_faces(points: &[V3], faces: &[[u32; 3]]) -> Vec<usize> {
@@ -131,15 +138,19 @@ impl FaceShape {
         Self { target, cot }
     }
 
-    /// Énergie d'une face aux sommets (a, b, c) de la sphère ; infinie si la face est retournée.
+    /// Énergie d'une face aux sommets (a, b, c) de la sphère. Aire signée s = ½ (b − a) × (c − a) · m, m direction
+    /// du centre de la face : t ln²(s/t) + λ t min(MIPS − 2, 50) pour s > ε t ; sous ε t (face écrasée ou retournée),
+    /// prolongement linéaire de ln², décroissant en s, sans terme d'angle : la descente déplie et regonfle.
     fn face(&self, k: usize, a: V3, b: V3, c: V3, lambda: f64) -> f64 {
         let cr = cross(sub(b, a), sub(c, a));
-        if dot(cr, [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]]) <= 0.0 {
-            return f64::INFINITY;
-        }
-        let ar = 0.5 * norm(cr);
+        let m = unit([a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]]);
+        let s = 0.5 * dot(cr, m);
         let t = self.target[k];
-        let mut e = t * (ar / t).ln().powi(2);
+        if s.is_nan() || s <= SQUASH * t {
+            let l = SQUASH.ln();
+            return t * l * l + 2.0 * l / SQUASH * (s - SQUASH * t);
+        }
+        let mut e = t * (s / t).ln().powi(2);
         if lambda > 0.0 {
             // Énergie de Dirichlet de l'application affine : ½ Σ cot θ_k |arête opposée|² (θ sur la surface).
             let ct = self.cot[k];
@@ -149,14 +160,15 @@ impl FaceShape {
                 let ed = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
                 d += ct[i] * dot(ed, ed);
             }
-            let mips = 0.5 * d / ar;
-            e += lambda * t * (mips - 2.0).max(0.0);
+            let mips = 0.5 * d / (0.5 * norm(cr));
+            e += lambda * t * (mips - 2.0).clamp(0.0, MIPS_CAP);
         }
         e
     }
 
-    /// Gradient (dans l'espace) de l'énergie locale par rapport au sommet `v`, toutes faces incidentes non
-    /// retournées : ∇a = ½ n × (c − b) pour la face (v, b, c) ; ∇|e|² = ±2 e pour les arêtes issues de v.
+    /// Gradient (dans l'espace) de l'énergie locale par rapport au sommet `v` : pour la face (v, b, c),
+    /// ∇s = ½ m × (c − b) + ½ (I − m mᵀ) n2 / |C| (n2 = (b − a) × (c − a), C somme des sommets), ∇a = ½ n × (c − b),
+    /// ∇|e|² = ±2 e pour les arêtes issues de v.
     fn grad_local(&self, pts: &[V3], faces: &[[u32; 3]], v: usize, inc: &[usize], lambda: f64) -> V3 {
         let mut g = [0.0; 3];
         for &k in inc {
@@ -164,19 +176,44 @@ impl FaceShape {
             let p = [pts[f[0] as usize], pts[f[1] as usize], pts[f[2] as usize]];
             let kk = f.iter().position(|&w| w as usize == v).unwrap_or(0);
             let cr = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-            let ar = 0.5 * norm(cr);
-            if ar <= 0.0 {
+            let csum = [
+                p[0][0] + p[1][0] + p[2][0],
+                p[0][1] + p[1][1] + p[2][1],
+                p[0][2] + p[1][2] + p[2][2],
+            ];
+            let cn = norm(csum);
+            if cn <= 0.0 {
                 continue;
             }
-            let nrm = unit(cr);
-            let ga = cross(nrm, sub(p[(kk + 2) % 3], p[(kk + 1) % 3]));
-            let ga = [0.5 * ga[0], 0.5 * ga[1], 0.5 * ga[2]];
+            let m = [csum[0] / cn, csum[1] / cn, csum[2] / cn];
+            let s = 0.5 * dot(cr, m);
+            let opp = sub(p[(kk + 2) % 3], p[(kk + 1) % 3]);
+            let gm = cross(m, opp);
+            let crm = dot(cr, m);
+            let gs = [
+                0.5 * gm[0] + 0.5 * (cr[0] - crm * m[0]) / cn,
+                0.5 * gm[1] + 0.5 * (cr[1] - crm * m[1]) / cn,
+                0.5 * gm[2] + 0.5 * (cr[2] - crm * m[2]) / cn,
+            ];
             let t = self.target[k];
-            let mut coef_a = 2.0 * t * (ar / t).ln() / ar;
-            let mut gd = [0.0; 3];
+            if s.is_nan() || s <= SQUASH * t {
+                let coef = 2.0 * SQUASH.ln() / SQUASH;
+                for x in 0..3 {
+                    g[x] += coef * gs[x];
+                }
+                continue;
+            }
+            let coef_s = 2.0 * t * (s / t).ln() / s;
+            for x in 0..3 {
+                g[x] += coef_s * gs[x];
+            }
             if lambda > 0.0 {
+                let ar = 0.5 * norm(cr);
+                let nrm = unit(cr);
+                let ga = cross(nrm, opp);
                 let ct = self.cot[k];
                 let mut d = 0.0;
+                let mut gd = [0.0; 3];
                 for i in 0..3 {
                     let ed = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
                     d += ct[i] * dot(ed, ed);
@@ -191,22 +228,32 @@ impl FaceShape {
                         gd[x] += ct[i] * sgn * ed[x];
                     }
                 }
-                if 0.5 * d / ar > 2.0 {
-                    // d(½ D / A) = ½ dD / A − ½ D dA / A².
+                let mips = 0.5 * d / ar;
+                if mips > 2.0 && mips < 2.0 + MIPS_CAP {
+                    // d(½ D / A) = ½ dD / A − ½ D dA / A², dA = ½ n × (c − b).
                     let w = lambda * t;
-                    coef_a -= w * 0.5 * d / (ar * ar);
-                    for x in gd.iter_mut() {
-                        *x *= w * 0.5 / ar;
+                    for x in 0..3 {
+                        g[x] += w * (0.5 * gd[x] / ar - 0.5 * d / (ar * ar) * 0.5 * ga[x]);
                     }
-                } else {
-                    gd = [0.0; 3];
                 }
-            }
-            for x in 0..3 {
-                g[x] += coef_a * ga[x] + gd[x];
             }
         }
         g
+    }
+
+    /// Faces incidentes à `v` retournées quand `v` est en `pv`.
+    fn flipped_local(&self, pts: &[V3], faces: &[[u32; 3]], v: usize, pv: V3, inc: &[usize]) -> usize {
+        inc.iter()
+            .filter(|&&k| {
+                let f = faces[k];
+                let q = |i: u32| if i as usize == v { pv } else { pts[i as usize] };
+                let (a, b, c) = (q(f[0]), q(f[1]), q(f[2]));
+                dot(
+                    cross(sub(b, a), sub(c, a)),
+                    [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]],
+                ) <= 0.0
+            })
+            .count()
     }
 
     fn local(&self, pts: &[V3], faces: &[[u32; 3]], v: usize, pv: V3, inc: &[usize], lambda: f64) -> f64 {
@@ -269,7 +316,15 @@ fn clusters(flipped: &[usize], faces: &[[u32; 3]], nb: &[Vec<u32>], n: usize) ->
 /// calotte reste un cercle, donc convexe), les sommets de la calotte atteints depuis l'amas sont placés au barycentre
 /// de leurs voisins (gradient conjugué préconditionné, nombre de pas borné), le reste fixe ; puis reprojetés sur la
 /// sphère. Bord convexe : plongement sans retournement (théorème de Tutte).
-fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, radius: f64, index: &mut [usize]) {
+fn tutte_cap(
+    points: &mut [V3],
+    nb: &[Vec<u32>],
+    cluster: &[usize],
+    widen: f64,
+    radius: f64,
+    index: &mut [usize],
+    budget: &mut usize,
+) {
     let c = unit(cluster.iter().fold([0.0; 3], |s, &v| {
         let p = points[v];
         [s[0] + p[0], s[1] + p[1], s[2] + p[2]]
@@ -307,7 +362,8 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
     let has_boundary = inner
         .iter()
         .any(|&v| nb[v].iter().any(|&w| index[w as usize] == usize::MAX));
-    if inner.is_empty() || !has_boundary {
+    // Calotte trop grande pour le travail restant (sommets × pas de gradient conjugué) : laissée à la descente.
+    if inner.is_empty() || !has_boundary || inner.len() * 400 > *budget {
         for &v in &inner {
             index[v] = usize::MAX;
         }
@@ -363,7 +419,11 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
         let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
         let bnorm: f64 = b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-30);
         let mut ap = vec![0.0; m];
-        for _ in 0..5000 {
+        for _ in 0..2000 {
+            if *budget < m {
+                break;
+            }
+            *budget -= m;
             if r.iter().map(|v| v * v).sum::<f64>().sqrt() < 1e-12 * bnorm {
                 break;
             }
@@ -424,10 +484,12 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
     let mut rounds = 0;
     let mut widen = 1.0;
     let mut index = vec![usize::MAX; n];
+    // Travail borné des calottes : au plus 4000 pas de gradient conjugué sur l'ensemble du maillage.
+    let mut budget = 4000 * n;
     let mut flipped = flipped_faces(points, faces);
     while !flipped.is_empty() && rounds < params.unfold_rounds {
         for cluster in clusters(&flipped, faces, &nb, n) {
-            tutte_cap(points, &nb, &cluster, widen, radius, &mut index);
+            tutte_cap(points, &nb, &cluster, widen, radius, &mut index, &mut budget);
         }
         rounds += 1;
         let next = flipped_faces(points, faces);
@@ -438,16 +500,16 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
     }
     let flipped_after_unfold = flipped.len();
     // (2) Distorsion d'aire, angles tenus : descente sommet par sommet (Gauss-Seidel) sur
-    // E = Σ_f t_f [ln²(a_f/t_f) + λ (MIPS_f − 2)], MIPS_f = (σ1² + σ2²)/(σ1 σ2) de l'application affine du triangle
-    // de la surface vers celui de la sphère (2 si les triangles sont semblables). Gradient tangent par différences
-    // centrées, pas adaptatif par sommet ; un déplacement n'est gardé que s'il abaisse l'énergie locale sans
-    // retourner de face incidente.
+    // E = Σ_f t_f [ln²(s_f/t_f) + λ (MIPS_f − 2)], MIPS_f = (σ1² + σ2²)/(σ1 σ2) de l'application affine du triangle
+    // de la surface vers celui de la sphère (2 si les triangles sont semblables), prolongée sous ε t (voir
+    // `FaceShape::face`). Gradient exact, pas adaptatif par sommet ; un déplacement n'est gardé que s'il abaisse
+    // l'énergie locale sans augmenter le nombre de faces incidentes retournées.
     let shape = FaceShape::new(surface, faces, points);
     let lambda = params.angle_weight;
     let mut e = shape.total(points, faces, lambda);
     let energy_before = e;
     let mut steps = 0;
-    if flipped_after_unfold == 0 && e.is_finite() {
+    if e.is_finite() {
         let mut incident = vec![Vec::new(); n];
         for (k, f) in faces.iter().enumerate() {
             for &v in f {
@@ -480,6 +542,7 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
                         let pv = pts[v];
                         let local = |q: V3| shape.local(pts, faces, v, q, inc, lambda);
                         let e0 = local(pv);
+                        let f0 = shape.flipped_local(pts, faces, v, pv, inc);
                         let u = unit(pv);
                         let axis = if u[0].abs() < 0.6 {
                             [1.0, 0.0, 0.0]
@@ -504,7 +567,7 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
                         let mut h = step[v];
                         for _ in 0..6 {
                             let cand = at(-h * g1 / gn, -h * g2 / gn);
-                            if local(cand) < e0 {
+                            if local(cand) < e0 && shape.flipped_local(pts, faces, v, cand, inc) <= f0 {
                                 return (v, Some(cand), (h * 1.5).min(0.5 * mean_edge));
                             }
                             h *= 0.5;
@@ -525,7 +588,7 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
                 e = shape.total(points, faces, lambda);
                 let last = *history.last().unwrap_or(&e);
                 history.push(e);
-                if last - e < params.area_tol * last {
+                if last - e < params.area_tol * last && flipped_faces(points, faces).is_empty() {
                     break;
                 }
             }
@@ -535,6 +598,7 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
     RelaxReport {
         flipped_before,
         flipped_after_unfold,
+        flipped_after: flipped_faces(points, faces).len(),
         unfold_rounds: rounds,
         energy_before,
         energy_after: e,
