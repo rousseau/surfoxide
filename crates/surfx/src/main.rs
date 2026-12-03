@@ -252,6 +252,21 @@ enum Command {
         #[arg(long, short)]
         out: PathBuf,
     },
+    /// Sphère conforme d'une surface fermée de genre 0 (même triangulation, rayon 100 mm), avec son bilan :
+    /// triangles retournés, distorsions d'aire et d'angle (plan d'intégration, I2)
+    Sphere {
+        /// Surface (GIfTI, VTP, PLY, STL, FreeSurfer)
+        surface: PathBuf,
+        /// Sphère écrite (GIfTI, GeometricType Spherical) ; sans elle, seul le bilan est calculé
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        /// Mesurer aussi une sphère existante de même triangulation (par exemple celle de l'atlas dHCP)
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// Bilan JSON
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
     /// Contrôle de la segmentation par hémisphère : contact substance blanche–fond (mm²) et part du bord externe du
     /// cortex au contact du fond (tissu étiqueté fond)
     Segqc {
@@ -395,6 +410,73 @@ fn command_line() -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn sphere_json(r: &surfoxide_sphere::SphereReport) -> serde_json::Value {
+    serde_json::json!({
+        "flipped": r.flipped,
+        "area_log_median": r.area_log_median,
+        "area_log_p95": r.area_log_p95,
+        "angle_mean_deg": r.angle_mean_deg,
+        "iterations": r.iterations,
+        "residual": r.residual,
+    })
+}
+
+fn run_sphere(
+    surface: &std::path::Path,
+    out: Option<&std::path::Path>,
+    reference: Option<&std::path::Path>,
+    json: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let (mesh, meta) = match surface.extension().and_then(|e| e.to_str()) {
+        Some("gii") => surfoxide_io::gifti::read_surface(surface).map_err(|e| format!("{}: {e}", surface.display()))?,
+        _ => (
+            surfoxide_io::read_mesh(surface).map_err(|e| format!("{}: {e}", surface.display()))?,
+            surfoxide_io::gifti::SurfaceMeta::default(),
+        ),
+    };
+    let t0 = Instant::now();
+    let (sphere, report) = surfoxide_sphere::conformal_sphere(&mesh, &surfoxide_sphere::SphereParams::default())?;
+    let secs = t0.elapsed().as_secs_f64();
+    println!(
+        "sphère : {} sommets, {} triangles retournés, distorsion d'aire |ln| médiane {:.3} (95e centile {:.3}), angle moyen {:.2}°, {} itérations, {secs:.1} s",
+        mesh.n_vertices(),
+        report.flipped,
+        report.area_log_median,
+        report.area_log_p95,
+        report.angle_mean_deg,
+        report.iterations
+    );
+    let mut value = serde_json::json!({ "surface": surface.display().to_string(), "sphere": sphere_json(&report), "seconds": secs });
+    if let Some(path) = reference {
+        let other = surfoxide_io::read_mesh(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let r = surfoxide_sphere::distortion(&mesh, &other)?;
+        println!(
+            "référence {} : {} triangles retournés, distorsion d'aire |ln| médiane {:.3} (95e centile {:.3}), angle moyen {:.2}°",
+            path.display(),
+            r.flipped,
+            r.area_log_median,
+            r.area_log_p95,
+            r.angle_mean_deg
+        );
+        value["reference"] = sphere_json(&r);
+    }
+    if let Some(path) = out {
+        let mut m = meta;
+        m.geometric_type = Some("Spherical".into());
+        m.other.insert(
+            "Generator".into(),
+            format!("surfoxide {} (sphère conforme)", env!("CARGO_PKG_VERSION")),
+        );
+        surfoxide_io::gifti::write_surface(path, &sphere, &m).map_err(|e| format!("{}: {e}", path.display()))?;
+        println!("écrit : {}", path.display());
+    }
+    if let Some(path) = json {
+        let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn run_depth(
@@ -578,6 +660,12 @@ fn main() -> ExitCode {
             };
             run_depth(&surface, alpha, length, &out)
         }
+        Command::Sphere {
+            surface,
+            out,
+            reference,
+            json,
+        } => run_sphere(&surface, out.as_deref(), reference.as_deref(), json.as_deref()),
         Command::Eval {
             surface,
             seg,

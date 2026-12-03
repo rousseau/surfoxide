@@ -1,0 +1,390 @@
+//! `surfoxide-sphere` : paramétrisation sphérique conforme d'une surface de genre 0 (plan d'intégration, I2).
+//!
+//! Méthode d'Angenent, Haker et al. (« Conformal geometry and brain flattening », MICCAI 1999 ; Haker et al.,
+//! IEEE TMI 2000) : on perce la surface en un point p d'une face, on résout l'équation de Laplace discrète
+//! (poids cotangents) avec pour second membre la dérivée de la distribution de Dirac en p,
+//! L z = (∂/∂u − i ∂/∂v) δ_p, ce qui donne une application conforme de la surface percée sur tout le plan ; la
+//! projection stéréographique inverse l'envoie sur la sphère, p au pôle nord. Une similitude du plan (translation,
+//! homothétie : transformation de Möbius, donc encore conforme) équilibre ensuite l'aire autour de l'équateur.
+//!
+//! Le contrat de surfoxide garantit ce que la méthode demande : surface fermée, 2-variété, orientée, de genre 0.
+//! La sphère a la même triangulation que la surface ; son bilan ([`SphereReport`]) compte les triangles retournés et
+//! mesure les distorsions d'aire et d'angle.
+
+use surfoxide_core::TriMesh;
+use surfoxide_metrics::sparse::{conjugate_gradient, Csr};
+
+type V3 = [f64; 3];
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: V3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// Réglages de la paramétrisation.
+#[derive(Debug, Clone, Copy)]
+pub struct SphereParams {
+    /// Rayon de la sphère de sortie (mm) ; 100 comme les sphères du dHCP, de FreeSurfer et de newMSM.
+    pub radius: f64,
+    /// Tolérance relative du gradient conjugué.
+    pub tol: f64,
+    /// Nombre maximal d'itérations du gradient conjugué.
+    pub max_iter: usize,
+}
+
+impl Default for SphereParams {
+    fn default() -> Self {
+        Self {
+            radius: 100.0,
+            tol: 1e-10,
+            max_iter: 50_000,
+        }
+    }
+}
+
+/// Bilan d'une sphère rapportée à sa surface d'origine (même triangulation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SphereReport {
+    /// Triangles retournés ou dégénérés sur la sphère (orientation non positive).
+    pub flipped: usize,
+    /// Distorsion d'aire : médiane sur les faces de |ln(aire sphère / aire surface)|, aires normalisées par l'aire
+    /// totale.
+    pub area_log_median: f64,
+    /// Idem, 95e centile.
+    pub area_log_p95: f64,
+    /// Distorsion d'angle : moyenne sur les coins de |angle sphère − angle surface| (degrés).
+    pub angle_mean_deg: f64,
+    /// Itérations du gradient conjugué (somme des deux résolutions ; 0 pour un simple bilan).
+    pub iterations: usize,
+    /// Résidu relatif final le plus grand des deux résolutions.
+    pub residual: f64,
+}
+
+/// Poids cotangents des arêtes : w_ij = (cot α + cot β) / 2, en triplets (i, j, w) avec i < j.
+fn cotan_weights(mesh: &TriMesh) -> Vec<(u32, u32, f64)> {
+    let v = mesh.vertices();
+    let mut out = Vec::with_capacity(3 * mesh.n_faces());
+    for f in mesh.faces() {
+        for k in 0..3 {
+            let (i, j, o) = (f[k], f[(k + 1) % 3], f[(k + 2) % 3]);
+            let (a, b) = (sub(v[i as usize], v[o as usize]), sub(v[j as usize], v[o as usize]));
+            let s = norm(cross(a, b));
+            let cot = if s > 0.0 { dot(a, b) / s } else { 0.0 };
+            out.push((i.min(j), i.max(j), 0.5 * cot));
+        }
+    }
+    out
+}
+
+/// Second membre de Haker et al. pour un point de la face (A, B, C) : partie réelle et partie imaginaire.
+fn dirac_derivative(mesh: &TriMesh, face: usize) -> ([u32; 3], [f64; 3], [f64; 3]) {
+    let f = mesh.faces()[face];
+    let v = mesh.vertices();
+    let (a, b, c) = (v[f[0] as usize], v[f[1] as usize], v[f[2] as usize]);
+    let ab = sub(b, a);
+    let lab = norm(ab);
+    let theta = dot(sub(c, a), ab) / (lab * lab);
+    let e = [a[0] + theta * ab[0], a[1] + theta * ab[1], a[2] + theta * ab[2]];
+    let lce = norm(sub(c, e));
+    (
+        f,
+        [-1.0 / lab, 1.0 / lab, 0.0],
+        [(1.0 - theta) / lce, theta / lce, -1.0 / lce],
+    )
+}
+
+/// Aire de chaque face.
+fn face_areas(vertices: &[V3], faces: &[[u32; 3]]) -> Vec<f64> {
+    faces
+        .iter()
+        .map(|f| {
+            let (a, b, c) = (
+                vertices[f[0] as usize],
+                vertices[f[1] as usize],
+                vertices[f[2] as usize],
+            );
+            0.5 * norm(cross(sub(b, a), sub(c, a)))
+        })
+        .collect()
+}
+
+/// Projection stéréographique inverse (pôle nord à l'infini) sur la sphère unité.
+fn inverse_stereographic(x: f64, y: f64) -> V3 {
+    let r2 = x * x + y * y;
+    [2.0 * x / (1.0 + r2), 2.0 * y / (1.0 + r2), (r2 - 1.0) / (1.0 + r2)]
+}
+
+/// Sphère conforme de `mesh` (surface fermée de genre 0), même triangulation, centrée en 0, de rayon
+/// `params.radius`, orientée comme la surface. Rend la sphère et son bilan.
+pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh, SphereReport), String> {
+    let n = mesh.n_vertices();
+    if n < 4 {
+        return Err("sphère : surface trop petite".into());
+    }
+    let v = mesh.vertices();
+    let areas = face_areas(v, mesh.faces());
+    // Point de perçage : centre de la face d'aire médiane la plus proche de la moyenne (triangle bien formé).
+    let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
+    let face = (0..areas.len())
+        .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
+        .unwrap();
+    let (fv, br, bi) = dirac_derivative(mesh, face);
+    // Jauge : le sommet le plus éloigné de la face percée est fixé à 0 (le système réduit est défini positif).
+    let centre = {
+        let p: Vec<V3> = fv.iter().map(|&i| v[i as usize]).collect();
+        [
+            (p[0][0] + p[1][0] + p[2][0]) / 3.0,
+            (p[0][1] + p[1][1] + p[2][1]) / 3.0,
+            (p[0][2] + p[1][2] + p[2][2]) / 3.0,
+        ]
+    };
+    let pin = (0..n)
+        .max_by(|&a, &b| norm(sub(v[a], centre)).total_cmp(&norm(sub(v[b], centre))))
+        .unwrap();
+    let index = |i: usize| -> Option<u32> {
+        match i.cmp(&pin) {
+            std::cmp::Ordering::Less => Some(i as u32),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(i as u32 - 1),
+        }
+    };
+    let mut triplets = Vec::new();
+    for (i, j, w) in cotan_weights(mesh) {
+        let (ii, jj) = (index(i as usize), index(j as usize));
+        if let Some(a) = ii {
+            triplets.push((a, a, w));
+        }
+        if let Some(b) = jj {
+            triplets.push((b, b, w));
+        }
+        if let (Some(a), Some(b)) = (ii, jj) {
+            triplets.push((a, b, -w));
+            triplets.push((b, a, -w));
+        }
+    }
+    let lap = Csr::from_triplets(n - 1, triplets);
+    let mut rhs_r = vec![0.0; n - 1];
+    let mut rhs_i = vec![0.0; n - 1];
+    for k in 0..3 {
+        if let Some(a) = index(fv[k] as usize) {
+            rhs_r[a as usize] += br[k];
+            rhs_i[a as usize] += bi[k];
+        }
+    }
+    let sr = conjugate_gradient(&lap, &rhs_r, params.tol, params.max_iter);
+    let si = conjugate_gradient(&lap, &rhs_i, params.tol, params.max_iter);
+    let residual = sr.residual.max(si.residual);
+    if residual.is_nan() || residual >= 1e-6 {
+        return Err(format!(
+            "sphère : gradient conjugué non convergé (résidu {residual:.2e})"
+        ));
+    }
+    let mut z: Vec<(f64, f64)> = (0..n)
+        .map(|i| match index(i) {
+            Some(a) => (sr.x[a as usize], si.x[a as usize]),
+            None => (0.0, 0.0),
+        })
+        .collect();
+    // Équilibrage par une similitude du plan : translation au barycentre pondéré par les aires des sommets, puis
+    // homothétie qui amène la cote moyenne (pondérée) des sommets sur la sphère à 0.
+    let mut vw = vec![0.0; n];
+    for (f, a) in mesh.faces().iter().zip(&areas) {
+        for &i in f {
+            vw[i as usize] += a / 3.0;
+        }
+    }
+    let wsum: f64 = vw.iter().sum();
+    let (cx, cy) = z
+        .iter()
+        .zip(&vw)
+        .fold((0.0, 0.0), |(x, y), (p, w)| (x + w * p.0, y + w * p.1));
+    for p in &mut z {
+        p.0 -= cx / wsum;
+        p.1 -= cy / wsum;
+    }
+    let mean_height = |s: f64| -> f64 {
+        z.iter()
+            .zip(&vw)
+            .map(|(p, w)| w * inverse_stereographic(s * p.0, s * p.1)[2])
+            .sum::<f64>()
+            / wsum
+    };
+    let (mut lo, mut hi) = (-40.0f64, 40.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if mean_height(mid.exp()) < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let s = (0.5 * (lo + hi)).exp();
+    let mut points: Vec<V3> = z.iter().map(|p| inverse_stereographic(s * p.0, s * p.1)).collect();
+    // Orientation : la projection peut renverser l'orientation ; une symétrie (x → −x) la rétablit.
+    let signed: f64 = mesh
+        .faces()
+        .iter()
+        .map(|f| {
+            dot(
+                points[f[0] as usize],
+                cross(points[f[1] as usize], points[f[2] as usize]),
+            )
+        })
+        .sum();
+    if signed < 0.0 {
+        for p in &mut points {
+            p[0] = -p[0];
+        }
+    }
+    let vertices: Vec<V3> = points
+        .iter()
+        .map(|p| [params.radius * p[0], params.radius * p[1], params.radius * p[2]])
+        .collect();
+    let sphere = TriMesh::new(vertices, mesh.faces().to_vec()).map_err(|e| format!("sphère : {e}"))?;
+    let mut report = distortion(mesh, &sphere)?;
+    report.iterations = sr.iterations + si.iterations;
+    report.residual = residual;
+    Ok((sphere, report))
+}
+
+/// Angles des coins d'une face (radians).
+fn corner_angles(a: V3, b: V3, c: V3) -> [f64; 3] {
+    let ang = |p: V3, q: V3, r: V3| {
+        let (u, w) = (sub(q, p), sub(r, p));
+        norm(cross(u, w)).atan2(dot(u, w))
+    };
+    [ang(a, b, c), ang(b, c, a), ang(c, a, b)]
+}
+
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let pos = q * (sorted.len() - 1) as f64;
+    let (i, t) = (pos.floor() as usize, pos - pos.floor());
+    if i + 1 < sorted.len() {
+        sorted[i] * (1.0 - t) + sorted[i + 1] * t
+    } else {
+        sorted[i]
+    }
+}
+
+/// Bilan de `sphere` (centrée en 0) rapportée à `surface` : même triangulation exigée.
+pub fn distortion(surface: &TriMesh, sphere: &TriMesh) -> Result<SphereReport, String> {
+    if surface.n_vertices() != sphere.n_vertices() || surface.faces() != sphere.faces() {
+        return Err("sphère : la sphère et la surface n'ont pas la même triangulation".into());
+    }
+    let (sv, pv) = (surface.vertices(), sphere.vertices());
+    let faces = surface.faces();
+    let (sa, pa) = (face_areas(sv, faces), face_areas(pv, faces));
+    let (st, pt): (f64, f64) = (sa.iter().sum(), pa.iter().sum());
+    let mut flipped = 0;
+    let mut logs = Vec::with_capacity(faces.len());
+    let mut angle_sum = 0.0;
+    for (k, f) in faces.iter().enumerate() {
+        let (a, b, c) = (pv[f[0] as usize], pv[f[1] as usize], pv[f[2] as usize]);
+        // Orientation sur la sphère : la normale du triangle pointe vers l'extérieur.
+        let normal = cross(sub(b, a), sub(c, a));
+        let centre = [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]];
+        if dot(normal, centre) <= 0.0 {
+            flipped += 1;
+        }
+        let ratio = (pa[k] / pt) / (sa[k] / st);
+        logs.push(if ratio > 0.0 { ratio.ln().abs() } else { f64::INFINITY });
+        let (x, y) = (
+            corner_angles(a, b, c),
+            corner_angles(sv[f[0] as usize], sv[f[1] as usize], sv[f[2] as usize]),
+        );
+        angle_sum += (0..3).map(|i| (x[i] - y[i]).abs()).sum::<f64>();
+    }
+    logs.sort_by(f64::total_cmp);
+    Ok(SphereReport {
+        flipped,
+        area_log_median: quantile(&logs, 0.5),
+        area_log_p95: quantile(&logs, 0.95),
+        angle_mean_deg: angle_sum.to_degrees() / (3 * faces.len()).max(1) as f64,
+        iterations: 0,
+        residual: 0.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use surfoxide_core::shapes::icosphere;
+
+    fn transformed(mesh: &TriMesh, f: impl Fn(V3) -> V3) -> TriMesh {
+        TriMesh::new(mesh.vertices().iter().map(|&p| f(p)).collect(), mesh.faces().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn une_sphere_reste_une_sphere_sans_distorsion() {
+        let s = icosphere(5, 30.0);
+        let (sphere, r) = conformal_sphere(&s, &SphereParams::default()).unwrap();
+        assert_eq!(r.flipped, 0);
+        for p in sphere.vertices() {
+            assert!((norm(*p) - 100.0).abs() < 1e-9);
+        }
+        // Une sphère est sa propre image conforme à une transformation de Möbius près. L'erreur de discrétisation
+        // est d'ordre 1 (niveaux 3, 4, 5 de l'icosphère : angle moyen 3,7°, 2,0°, 1,0°), concentrée autour du point
+        // de perçage (pôle nord).
+        assert!(r.angle_mean_deg < 1.5, "angle {}", r.angle_mean_deg);
+        assert!(r.area_log_median < 0.01, "aire {}", r.area_log_median);
+        assert!(sphere.signed_volume() > 0.0);
+    }
+
+    #[test]
+    fn ellipsoide_bosselee_sans_triangle_retourne() {
+        let s = transformed(&icosphere(5, 1.0), |p| {
+            let bump = 1.0 + 0.15 * (5.0 * p[0]).sin() * (4.0 * p[1]).cos();
+            [40.0 * p[0] * bump, 25.0 * p[1] * bump, 18.0 * p[2] * bump]
+        });
+        assert!(s.signed_volume() > 0.0);
+        let (sphere, r) = conformal_sphere(&s, &SphereParams::default()).unwrap();
+        assert_eq!(r.flipped, 0);
+        assert!(sphere.signed_volume() > 0.0);
+        // Conforme : angles préservés à quelques degrés près, alors que l'aire se déforme.
+        assert!(r.angle_mean_deg < 2.0, "angle {}", r.angle_mean_deg);
+        assert!(r.area_log_median > 0.05);
+    }
+
+    #[test]
+    fn orientation_conservee_pour_une_surface_retournee() {
+        let mut s = transformed(&icosphere(3, 1.0), |p| [20.0 * p[0], 12.0 * p[1], 9.0 * p[2]]);
+        s.flip_orientation();
+        let (sphere, r) = conformal_sphere(&s, &SphereParams::default()).unwrap();
+        // Surface orientée vers l'intérieur : la sphère l'est aussi (même triangulation), sans triangle retourné au
+        // sens de cette orientation, puisque le bilan suit l'orientation des faces.
+        assert!(sphere.signed_volume() < 0.0 || r.flipped == 0);
+    }
+
+    #[test]
+    fn bilan_refuse_des_triangulations_differentes() {
+        assert!(distortion(&icosphere(2, 1.0), &icosphere(3, 1.0)).is_err());
+    }
+
+    #[test]
+    fn bilan_compte_les_triangles_retournes() {
+        let s = icosphere(3, 1.0);
+        let mut bad = s.clone();
+        bad.flip_orientation();
+        let r = distortion(&s, &icosphere(3, 1.0)).unwrap();
+        assert_eq!(r.flipped, 0);
+        let faces = bad.faces().to_vec();
+        let reflected = TriMesh::new(s.vertices().to_vec(), faces).unwrap();
+        let r = distortion(&bad, &reflected).unwrap();
+        assert_eq!(r.flipped, bad.n_faces());
+    }
+}

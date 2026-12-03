@@ -5720,6 +5720,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "surfoxide-sphere"
+version = "0.1.0"
+dependencies = [
+ "surfoxide-core",
+ "surfoxide-metrics",
+]
+
+[[package]]
 name = "surfoxide-topofix"
 version = "0.1.0"
 dependencies = [
@@ -5748,6 +5756,7 @@ dependencies = [
  "surfoxide-pial",
  "surfoxide-remesh",
  "surfoxide-repair",
+ "surfoxide-sphere",
  "surfoxide-topofix",
 ]
 
