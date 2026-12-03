@@ -194,22 +194,28 @@ fn plane_to_sphere(mesh: &TriMesh, areas: &[f64], mut z: Vec<(f64, f64)>, radius
 /// Plongement plan, itérations et résidu du gradient conjugué.
 type PlaneMap = (Vec<(f64, f64)>, usize, f64);
 
-/// Somme des poids cotangents par arête, rendus strictement positifs (au moins 1e-3 fois la moyenne des
-/// valeurs absolues) : triplets (i, j, w) avec i < j, une fois par arête.
-fn positive_weights(mesh: &TriMesh) -> Vec<(u32, u32, f64)> {
+/// Bornes des poids du repli, en multiples de la moyenne des |cotangentes| : poids strictement positifs, et
+/// système assez bien conditionné pour que le gradient conjugué le résolve sans retourner de triangle.
+const FLOATER_BAND: (f64, f64) = (0.05, 20.0);
+
+/// Somme des poids cotangents par arête, ramenés dans `band` × la moyenne des valeurs absolues : triplets
+/// (i, j, w) avec i < j, une fois par arête. `(1, 1)` donne les poids uniformes de Tutte.
+fn positive_weights(mesh: &TriMesh, band: (f64, f64)) -> Vec<(u32, u32, f64)> {
     let mut w = std::collections::BTreeMap::new();
     for (i, j, c) in cotan_weights(mesh) {
         *w.entry((i, j)).or_insert(0.0) += c;
     }
     let mean = w.values().map(|c: &f64| c.abs()).sum::<f64>() / w.len().max(1) as f64;
-    let floor = 1e-3 * mean.max(f64::MIN_POSITIVE);
-    w.into_iter().map(|((i, j), c)| (i, j, c.max(floor))).collect()
+    let mean = mean.max(f64::MIN_POSITIVE);
+    w.into_iter()
+        .map(|((i, j), c)| (i, j, c.clamp(band.0 * mean, band.1 * mean)))
+        .collect()
 }
 
 /// Plongement de Floater (repli) : la face `face` est retirée et ses trois sommets fixés sur un triangle
 /// équilatéral (bord convexe), les autres sommets au barycentre de leurs voisins pour des poids strictement
 /// positifs (cotangents rendus positifs) ; plongement plan sans retournement (théorème de Tutte et Floater).
-fn floater_plane(mesh: &TriMesh, face: usize, params: &SphereParams) -> Result<PlaneMap, String> {
+fn floater_plane(mesh: &TriMesh, face: usize, params: &SphereParams, band: (f64, f64)) -> Result<PlaneMap, String> {
     let n = mesh.n_vertices();
     let f = mesh.faces()[face];
     // Sens horaire : la face retirée est la face extérieure du plan.
@@ -233,7 +239,7 @@ fn floater_plane(mesh: &TriMesh, face: usize, params: &SphereParams) -> Result<P
     let mut triplets = Vec::new();
     let mut bx = vec![0.0; m];
     let mut by = vec![0.0; m];
-    for (i, j, w) in positive_weights(mesh) {
+    for (i, j, w) in positive_weights(mesh, band) {
         let (i, j) = (i as usize, j as usize);
         for (a, b) in [(i, j), (j, i)] {
             if index[a] == u32::MAX {
@@ -275,7 +281,7 @@ pub fn floater_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh,
     let face = (0..areas.len())
         .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
         .ok_or("sphère : surface vide")?;
-    let (z, iterations, residual) = floater_plane(mesh, face, params)?;
+    let (z, iterations, residual) = floater_plane(mesh, face, params, FLOATER_BAND)?;
     let vertices = plane_to_sphere(mesh, &areas, z, params.radius);
     let sphere = TriMesh::new(vertices, mesh.faces().to_vec()).map_err(|e| format!("sphère : {e}"))?;
     let mut report = distortion(mesh, &sphere)?;
@@ -678,6 +684,29 @@ mod essais {
         let (_, c) = conformal_sphere(&mesh, &p).unwrap();
         let (_, f) = floater_sphere(&mesh, &p).unwrap();
         eprintln!("conforme {c:?}\nFloater {f:?}");
+        // Retournés du plan lui-même, selon les bornes des poids.
+        let areas = face_areas(mesh.vertices(), mesh.faces());
+        let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
+        let face = (0..areas.len())
+            .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
+            .unwrap();
+        for band in [(1e-3, f64::INFINITY), (0.05, 20.0), (0.2, 5.0), (1.0, 1.0)] {
+            let (z, it, res) = floater_plane(&mesh, face, &p, band).unwrap();
+            let bad = mesh
+                .faces()
+                .iter()
+                .enumerate()
+                .filter(|&(k, f)| {
+                    k != face && {
+                        let (a, b, c) = (z[f[0] as usize], z[f[1] as usize], z[f[2] as usize]);
+                        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) <= 0.0
+                    }
+                })
+                .count();
+            let sph = plane_to_sphere(&mesh, &areas, z, 100.0);
+            let on_sphere = relax::flipped_faces(&sph, mesh.faces()).len();
+            eprintln!("bornes {band:?} : plan {bad} retournés, sphère {on_sphere}, {it} itérations, résidu {res:.1e}");
+        }
     }
 
     #[test]
