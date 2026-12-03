@@ -5725,6 +5725,7 @@ version = "0.1.0"
 dependencies = [
  "rayon",
  "surfoxide-core",
+ "surfoxide-io",
  "surfoxide-metrics",
 ]
 

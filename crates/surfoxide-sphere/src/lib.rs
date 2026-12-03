@@ -129,6 +129,161 @@ fn inverse_stereographic(x: f64, y: f64) -> V3 {
     [2.0 * x / (1.0 + r2), 2.0 * y / (1.0 + r2), (r2 - 1.0) / (1.0 + r2)]
 }
 
+/// Plan → sphère : similitude d'équilibrage (translation au barycentre pondéré par les aires des sommets,
+/// homothétie qui amène la cote moyenne pondérée à 0), projection stéréographique inverse, orientation rétablie par
+/// une symétrie si besoin, rayon `radius`.
+fn plane_to_sphere(mesh: &TriMesh, areas: &[f64], mut z: Vec<(f64, f64)>, radius: f64) -> Vec<V3> {
+    let n = z.len();
+    // Équilibrage par une similitude du plan : translation au barycentre pondéré par les aires des sommets, puis
+    // homothétie qui amène la cote moyenne (pondérée) des sommets sur la sphère à 0.
+    let mut vw = vec![0.0; n];
+    for (f, a) in mesh.faces().iter().zip(areas) {
+        for &i in f {
+            vw[i as usize] += a / 3.0;
+        }
+    }
+    let wsum: f64 = vw.iter().sum();
+    let (cx, cy) = z
+        .iter()
+        .zip(&vw)
+        .fold((0.0, 0.0), |(x, y), (p, w)| (x + w * p.0, y + w * p.1));
+    for p in &mut z {
+        p.0 -= cx / wsum;
+        p.1 -= cy / wsum;
+    }
+    let mean_height = |s: f64| -> f64 {
+        z.iter()
+            .zip(&vw)
+            .map(|(p, w)| w * inverse_stereographic(s * p.0, s * p.1)[2])
+            .sum::<f64>()
+            / wsum
+    };
+    let (mut lo, mut hi) = (-40.0f64, 40.0f64);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if mean_height(mid.exp()) < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let s = (0.5 * (lo + hi)).exp();
+    let mut points: Vec<V3> = z.iter().map(|p| inverse_stereographic(s * p.0, s * p.1)).collect();
+    // Orientation : la projection peut renverser l'orientation ; une symétrie (x → −x) la rétablit.
+    let signed: f64 = mesh
+        .faces()
+        .iter()
+        .map(|f| {
+            dot(
+                points[f[0] as usize],
+                cross(points[f[1] as usize], points[f[2] as usize]),
+            )
+        })
+        .sum();
+    if signed < 0.0 {
+        for p in &mut points {
+            p[0] = -p[0];
+        }
+    }
+    points
+        .iter()
+        .map(|p| [radius * p[0], radius * p[1], radius * p[2]])
+        .collect()
+}
+
+/// Plongement plan, itérations et résidu du gradient conjugué.
+type PlaneMap = (Vec<(f64, f64)>, usize, f64);
+
+/// Somme des poids cotangents par arête, rendus strictement positifs (au moins 1e-3 fois la moyenne des
+/// valeurs absolues) : triplets (i, j, w) avec i < j, une fois par arête.
+fn positive_weights(mesh: &TriMesh) -> Vec<(u32, u32, f64)> {
+    let mut w = std::collections::BTreeMap::new();
+    for (i, j, c) in cotan_weights(mesh) {
+        *w.entry((i, j)).or_insert(0.0) += c;
+    }
+    let mean = w.values().map(|c: &f64| c.abs()).sum::<f64>() / w.len().max(1) as f64;
+    let floor = 1e-3 * mean.max(f64::MIN_POSITIVE);
+    w.into_iter().map(|((i, j), c)| (i, j, c.max(floor))).collect()
+}
+
+/// Plongement de Floater (repli) : la face `face` est retirée et ses trois sommets fixés sur un triangle
+/// équilatéral (bord convexe), les autres sommets au barycentre de leurs voisins pour des poids strictement
+/// positifs (cotangents rendus positifs) ; plongement plan sans retournement (théorème de Tutte et Floater).
+fn floater_plane(mesh: &TriMesh, face: usize, params: &SphereParams) -> Result<PlaneMap, String> {
+    let n = mesh.n_vertices();
+    let f = mesh.faces()[face];
+    // Sens horaire : la face retirée est la face extérieure du plan.
+    let corner = |k: usize| {
+        let a = (90.0 - 120.0 * k as f64).to_radians();
+        (a.cos(), a.sin())
+    };
+    let mut fixed: Vec<Option<(f64, f64)>> = vec![None; n];
+    for k in 0..3 {
+        fixed[f[k] as usize] = Some(corner(k));
+    }
+    let mut index = vec![u32::MAX; n];
+    let mut m = 0u32;
+    for i in 0..n {
+        if fixed[i].is_none() {
+            index[i] = m;
+            m += 1;
+        }
+    }
+    let m = m as usize;
+    let mut triplets = Vec::new();
+    let mut bx = vec![0.0; m];
+    let mut by = vec![0.0; m];
+    for (i, j, w) in positive_weights(mesh) {
+        let (i, j) = (i as usize, j as usize);
+        for (a, b) in [(i, j), (j, i)] {
+            if index[a] == u32::MAX {
+                continue;
+            }
+            let ia = index[a];
+            triplets.push((ia, ia, w));
+            match fixed[b] {
+                Some((x, y)) => {
+                    bx[ia as usize] += w * x;
+                    by[ia as usize] += w * y;
+                }
+                None => triplets.push((ia, index[b], -w)),
+            }
+        }
+    }
+    let lap = Csr::from_triplets(m, triplets);
+    let sx = conjugate_gradient(&lap, &bx, params.tol * 1e-2, params.max_iter);
+    let sy = conjugate_gradient(&lap, &by, params.tol * 1e-2, params.max_iter);
+    let residual = sx.residual.max(sy.residual);
+    if residual.is_nan() || residual >= 1e-6 {
+        return Err(format!(
+            "sphère (repli) : gradient conjugué non convergé (résidu {residual:.2e})"
+        ));
+    }
+    let z = (0..n)
+        .map(|i| match fixed[i] {
+            Some(p) => p,
+            None => (sx.x[index[i] as usize], sy.x[index[i] as usize]),
+        })
+        .collect();
+    Ok((z, sx.iterations + sy.iterations, residual))
+}
+
+/// Sphère de repli ([`floater_plane`]) : même équilibrage que la sphère conforme. Rend la sphère et son bilan.
+pub fn floater_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh, SphereReport), String> {
+    let areas = face_areas(mesh.vertices(), mesh.faces());
+    let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
+    let face = (0..areas.len())
+        .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
+        .ok_or("sphère : surface vide")?;
+    let (z, iterations, residual) = floater_plane(mesh, face, params)?;
+    let vertices = plane_to_sphere(mesh, &areas, z, params.radius);
+    let sphere = TriMesh::new(vertices, mesh.faces().to_vec()).map_err(|e| format!("sphère : {e}"))?;
+    let mut report = distortion(mesh, &sphere)?;
+    report.iterations = iterations;
+    report.residual = residual;
+    Ok((sphere, report))
+}
+
 /// Sphère conforme de `mesh` (surface fermée de genre 0), même triangulation, centrée en 0, de rayon
 /// `params.radius`, orientée comme la surface. Rend la sphère et son bilan.
 pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh, SphereReport), String> {
@@ -194,67 +349,13 @@ pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMes
             "sphère : gradient conjugué non convergé (résidu {residual:.2e})"
         ));
     }
-    let mut z: Vec<(f64, f64)> = (0..n)
+    let z: Vec<(f64, f64)> = (0..n)
         .map(|i| match index(i) {
             Some(a) => (sr.x[a as usize], si.x[a as usize]),
             None => (0.0, 0.0),
         })
         .collect();
-    // Équilibrage par une similitude du plan : translation au barycentre pondéré par les aires des sommets, puis
-    // homothétie qui amène la cote moyenne (pondérée) des sommets sur la sphère à 0.
-    let mut vw = vec![0.0; n];
-    for (f, a) in mesh.faces().iter().zip(&areas) {
-        for &i in f {
-            vw[i as usize] += a / 3.0;
-        }
-    }
-    let wsum: f64 = vw.iter().sum();
-    let (cx, cy) = z
-        .iter()
-        .zip(&vw)
-        .fold((0.0, 0.0), |(x, y), (p, w)| (x + w * p.0, y + w * p.1));
-    for p in &mut z {
-        p.0 -= cx / wsum;
-        p.1 -= cy / wsum;
-    }
-    let mean_height = |s: f64| -> f64 {
-        z.iter()
-            .zip(&vw)
-            .map(|(p, w)| w * inverse_stereographic(s * p.0, s * p.1)[2])
-            .sum::<f64>()
-            / wsum
-    };
-    let (mut lo, mut hi) = (-40.0f64, 40.0f64);
-    for _ in 0..200 {
-        let mid = 0.5 * (lo + hi);
-        if mean_height(mid.exp()) < 0.0 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let s = (0.5 * (lo + hi)).exp();
-    let mut points: Vec<V3> = z.iter().map(|p| inverse_stereographic(s * p.0, s * p.1)).collect();
-    // Orientation : la projection peut renverser l'orientation ; une symétrie (x → −x) la rétablit.
-    let signed: f64 = mesh
-        .faces()
-        .iter()
-        .map(|f| {
-            dot(
-                points[f[0] as usize],
-                cross(points[f[1] as usize], points[f[2] as usize]),
-            )
-        })
-        .sum();
-    if signed < 0.0 {
-        for p in &mut points {
-            p[0] = -p[0];
-        }
-    }
-    let vertices: Vec<V3> = points
-        .iter()
-        .map(|p| [params.radius * p[0], params.radius * p[1], params.radius * p[2]])
-        .collect();
+    let vertices = plane_to_sphere(mesh, &areas, z, params.radius);
     let sphere = TriMesh::new(vertices, mesh.faces().to_vec()).map_err(|e| format!("sphère : {e}"))?;
     let mut report = distortion(mesh, &sphere)?;
     report.iterations = sr.iterations + si.iterations;
@@ -269,9 +370,24 @@ pub fn relaxed_sphere(
     params: &SphereParams,
     relax_params: &RelaxParams,
 ) -> Result<(TriMesh, SphereReport, RelaxReport), String> {
-    let (sphere, conformal) = conformal_sphere(mesh, params)?;
+    let (mut sphere, mut conformal) = conformal_sphere(mesh, params)?;
+    let conformal_flipped = conformal.flipped;
+    let mut fallback = false;
+    // Carte conforme avec retournements (poids cotangents négatifs des triangles obtus) : plongement de Floater à
+    // poids positifs, gardé s'il en a moins.
+    if conformal.flipped > 0 {
+        if let Ok((s, r)) = floater_sphere(mesh, params) {
+            if r.flipped < conformal.flipped {
+                sphere = s;
+                conformal = r;
+                fallback = true;
+            }
+        }
+    }
     let (mut points, faces) = sphere.into_parts();
-    let r = relax(&mut points, &faces, mesh.vertices(), params.radius, relax_params);
+    let mut r = relax(&mut points, &faces, mesh.vertices(), params.radius, relax_params);
+    r.conformal_flipped = conformal_flipped;
+    r.fallback = fallback;
     let sphere = TriMesh::new(points, faces).map_err(|e| format!("sphère : {e}"))?;
     let mut report = distortion(mesh, &sphere)?;
     report.iterations = conformal.iterations;
@@ -475,6 +591,19 @@ mod tests {
     }
 
     #[test]
+    fn repli_de_floater_sans_retournement() {
+        for mesh in [
+            icosphere(4, 50.0),
+            transformed(&icosphere(5, 1.0), |p| [40.0 * p[0], 25.0 * p[1], 30.0 * p[2]]),
+        ] {
+            let (sphere, report) = floater_sphere(&mesh, &SphereParams::default()).unwrap();
+            assert_eq!(report.flipped, 0, "{report:?}");
+            assert_eq!(sphere.n_vertices(), mesh.n_vertices());
+            assert!(sphere.vertices().iter().all(|p| (norm(*p) - 100.0).abs() < 1e-6));
+        }
+    }
+
+    #[test]
     fn bilan_refuse_des_triangulations_differentes() {
         assert!(distortion(&icosphere(2, 1.0), &icosphere(3, 1.0)).is_err());
     }
@@ -535,6 +664,20 @@ mod essais {
             points.len(),
             t.elapsed().as_secs_f64()
         );
+    }
+
+    /// `SPHERE_ESSAI=<surface.gii>` : carte conforme et repli de Floater comparés sur une surface réelle.
+    #[test]
+    #[ignore]
+    fn essai_repli_sur_fichier() {
+        let Ok(path) = std::env::var("SPHERE_ESSAI") else {
+            return;
+        };
+        let (mesh, _) = surfoxide_io::gifti::read_surface(&path).unwrap();
+        let p = SphereParams::default();
+        let (_, c) = conformal_sphere(&mesh, &p).unwrap();
+        let (_, f) = floater_sphere(&mesh, &p).unwrap();
+        eprintln!("conforme {c:?}\nFloater {f:?}");
     }
 
     #[test]

@@ -7,3 +7,6 @@ edition.workspace = true
 rayon = { workspace = true }
 surfoxide-core = { path = "../surfoxide-core" }
 surfoxide-metrics = { path = "../surfoxide-metrics" }
+
+[dev-dependencies]
+surfoxide-io = { path = "../surfoxide-io" }
