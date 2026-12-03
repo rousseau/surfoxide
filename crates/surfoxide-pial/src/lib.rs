@@ -16,6 +16,10 @@
 //!    la piale jusqu'à des arêtes de quelques micromètres. Une relaxation tangentielle locale, sans
 //!    intersection, rend des triangles utilisables par un mailleur volumique (gyroxide).
 
+pub mod midthickness;
+
+pub use midthickness::midthickness;
+
 use rayon::prelude::*;
 use surfoxide_check::bvh::Bvh;
 use surfoxide_check::distance::{closest_point_triangle, distance2_triangle};

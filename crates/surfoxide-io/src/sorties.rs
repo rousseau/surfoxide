@@ -40,6 +40,13 @@ pub const SORTIES: &[Sortie] = &[
         per_hemi: true,
     },
     Sortie {
+        id: "midthickness",
+        nature: "surface",
+        suffix: "_hemi-{hemi}_midthickness.surf.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
         id: "curv",
         nature: "field",
         suffix: "_hemi-{hemi}_curv.shape.gii",
