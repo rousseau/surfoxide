@@ -265,27 +265,30 @@ fn clusters(flipped: &[usize], faces: &[[u32; 3]], nb: &[Vec<u32>], n: usize) ->
 }
 
 /// Plongement de Tutte d'une calotte : centre c (direction moyenne de `cluster`), demi-angle d'ouverture
-/// `widen` × (angle maximal de l'amas + marge). Les sommets de la calotte atteints depuis l'amas sont placés, en
-/// projection gnomonique sur le plan tangent en c, au barycentre de leurs voisins (système résolu par gradient
-/// conjugué), le reste fixe ; puis reprojetés sur la sphère. Bord presque circulaire : plongement sans retournement
-/// (théorème de Tutte, exact pour un bord convexe).
-fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, radius: f64) {
+/// `widen` × (angle maximal de l'amas + marge), au plus 160°. En projection stéréographique depuis −c (le bord de la
+/// calotte reste un cercle, donc convexe), les sommets de la calotte atteints depuis l'amas sont placés au barycentre
+/// de leurs voisins (gradient conjugué préconditionné, nombre de pas borné), le reste fixe ; puis reprojetés sur la
+/// sphère. Bord convexe : plongement sans retournement (théorème de Tutte).
+fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, radius: f64, index: &mut [usize]) {
     let c = unit(cluster.iter().fold([0.0; 3], |s, &v| {
         let p = points[v];
         [s[0] + p[0], s[1] + p[1], s[2] + p[2]]
     }));
+    if !c.iter().all(|x| x.is_finite()) {
+        return;
+    }
     let cos_of = |p: V3| dot(unit(p), c).clamp(-1.0, 1.0);
     let theta0 = cluster.iter().map(|&v| cos_of(points[v]).acos()).fold(0.0, f64::max);
     // Arête moyenne en angle : environ 2n faces sur la sphère unité.
     let mean_edge = (2.0 * std::f64::consts::PI / points.len() as f64).sqrt();
-    let theta = ((theta0 + 3.0 * mean_edge) * widen).min(1.2);
+    let theta = ((theta0 + 3.0 * mean_edge) * widen).min(160f64.to_radians());
     let cos_t = theta.cos();
-    // Intérieur : composante de la calotte atteinte depuis l'amas.
-    let mut index = std::collections::HashMap::new();
+    // Intérieur : composante de la calotte atteinte depuis l'amas (`index` : position dans `inner`, usize::MAX hors
+    // de l'intérieur ; remis à usize::MAX en sortie).
     let mut inner: Vec<usize> = Vec::new();
     for &v in cluster {
-        if cos_of(points[v]) > cos_t && !index.contains_key(&v) {
-            index.insert(v, inner.len());
+        if cos_of(points[v]) > cos_t && index[v] == usize::MAX {
+            index[v] = inner.len();
             inner.push(v);
         }
     }
@@ -295,20 +298,19 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
         i += 1;
         for &w in &nb[v] {
             let w = w as usize;
-            if !index.contains_key(&w) && cos_of(points[w]) > cos_t {
-                index.insert(w, inner.len());
+            if index[w] == usize::MAX && cos_of(points[w]) > cos_t {
+                index[w] = inner.len();
                 inner.push(w);
             }
         }
     }
-    if inner.is_empty() {
-        return;
-    }
-    // Bord : au moins un voisin hors de l'intérieur pour chaque composante, sinon le système est singulier.
-    if inner
+    let has_boundary = inner
         .iter()
-        .all(|&v| nb[v].iter().all(|&w| index.contains_key(&(w as usize))))
-    {
+        .any(|&v| nb[v].iter().any(|&w| index[w as usize] == usize::MAX));
+    if inner.is_empty() || !has_boundary {
+        for &v in &inner {
+            index[v] = usize::MAX;
+        }
         return;
     }
     let axis = if c[0].abs() < 0.6 {
@@ -319,8 +321,9 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
     let e1 = unit(cross(c, axis));
     let e2 = cross(c, e1);
     let plane = |p: V3| {
-        let d = dot(p, c).max(1e-3 * norm(p));
-        [dot(p, e1) / d, dot(p, e2) / d]
+        let u = unit(p);
+        let d = (1.0 + dot(u, c)).max(1e-9);
+        [dot(u, e1) / d, dot(u, e2) / d]
     };
     // L x = b : degré · x_v − Σ voisins intérieurs = Σ voisins du bord (deux coordonnées).
     let m = inner.len();
@@ -328,18 +331,20 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
     let mut rhs = vec![[0.0; 2]; m];
     for (k, &v) in inner.iter().enumerate() {
         for &w in &nb[v] {
-            if !index.contains_key(&(w as usize)) {
+            if index[w as usize] == usize::MAX {
                 let q = plane(points[w as usize]);
                 rhs[k][0] += q[0];
                 rhs[k][1] += q[1];
             }
         }
     }
+    let idx: &[usize] = index;
     let apply = |x: &[f64], out: &mut [f64]| {
         for (k, &v) in inner.iter().enumerate() {
             let mut s = deg[k] * x[k];
             for &w in &nb[v] {
-                if let Some(&j) = index.get(&(w as usize)) {
+                let j = idx[w as usize];
+                if j != usize::MAX {
                     s -= x[j];
                 }
             }
@@ -353,25 +358,33 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
         let mut ax = vec![0.0; m];
         apply(&x, &mut ax);
         let mut r: Vec<f64> = b.iter().zip(&ax).map(|(b, a)| b - a).collect();
-        let mut p = r.clone();
-        let mut rr: f64 = r.iter().map(|v| v * v).sum();
+        let mut z: Vec<f64> = r.iter().zip(&deg).map(|(r, d)| r / d).collect();
+        let mut p = z.clone();
+        let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
         let bnorm: f64 = b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-30);
         let mut ap = vec![0.0; m];
-        for _ in 0..(10 * m).max(100) {
-            if rr.sqrt() < 1e-12 * bnorm {
+        for _ in 0..5000 {
+            if r.iter().map(|v| v * v).sum::<f64>().sqrt() < 1e-12 * bnorm {
                 break;
             }
             apply(&p, &mut ap);
-            let alpha = rr / p.iter().zip(&ap).map(|(a, b)| a * b).sum::<f64>();
+            let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+            if pap <= 0.0 {
+                break;
+            }
+            let alpha = rz / pap;
             for k in 0..m {
                 x[k] += alpha * p[k];
                 r[k] -= alpha * ap[k];
             }
-            let rr2: f64 = r.iter().map(|v| v * v).sum();
-            let beta = rr2 / rr;
-            rr = rr2;
             for k in 0..m {
-                p[k] = r[k] + beta * p[k];
+                z[k] = r[k] / deg[k];
+            }
+            let rz2: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+            let beta = rz2 / rz;
+            rz = rz2;
+            for k in 0..m {
+                p[k] = z[k] + beta * p[k];
             }
         }
         for k in 0..m {
@@ -380,12 +393,19 @@ fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, 
     }
     for (k, &v) in inner.iter().enumerate() {
         let (x, y) = (sol[k][0], sol[k][1]);
-        let q = unit([
-            c[0] + x * e1[0] + y * e2[0],
-            c[1] + x * e1[1] + y * e2[1],
-            c[2] + x * e1[2] + y * e2[2],
-        ]);
-        points[v] = [radius * q[0], radius * q[1], radius * q[2]];
+        let r2 = x * x + y * y;
+        let q = [
+            (2.0 * x * e1[0] + 2.0 * y * e2[0] + (1.0 - r2) * c[0]) / (1.0 + r2),
+            (2.0 * x * e1[1] + 2.0 * y * e2[1] + (1.0 - r2) * c[1]) / (1.0 + r2),
+            (2.0 * x * e1[2] + 2.0 * y * e2[2] + (1.0 - r2) * c[2]) / (1.0 + r2),
+        ];
+        if q.iter().all(|x| x.is_finite()) {
+            let q = unit(q);
+            points[v] = [radius * q[0], radius * q[1], radius * q[2]];
+        }
+    }
+    for &v in &inner {
+        index[v] = usize::MAX;
     }
 }
 
@@ -403,10 +423,11 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
     let flipped_before = flipped_faces(points, faces).len();
     let mut rounds = 0;
     let mut widen = 1.0;
+    let mut index = vec![usize::MAX; n];
     let mut flipped = flipped_faces(points, faces);
     while !flipped.is_empty() && rounds < params.unfold_rounds {
         for cluster in clusters(&flipped, faces, &nb, n) {
-            tutte_cap(points, &nb, &cluster, widen, radius);
+            tutte_cap(points, &nb, &cluster, widen, radius, &mut index);
         }
         rounds += 1;
         let next = flipped_faces(points, faces);

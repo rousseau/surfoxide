@@ -431,14 +431,10 @@ mod tests {
         assert!(relax::flipped_faces(&points, &faces).is_empty());
     }
 
-    #[test]
-    fn relaxation_defait_des_tourbillons_disjoints() {
-        // Trois calottes tordues (rotation autour de leur axe, d'autant plus forte qu'on est près du centre) :
-        // plis serrés en plusieurs endroits, comme les amas de retournés des cerveaux de plus de 33 SA.
-        let s = icosphere(5, 100.0);
-        let (mut points, faces) = s.clone().into_parts();
+    /// Tord trois calottes de demi-angle `r` (rotation autour de leur axe, d'autant plus forte qu'on est près du
+    /// centre) : plis serrés en plusieurs endroits, comme les amas de retournés des cerveaux de plus de 33 SA.
+    fn tourbillons(points: &mut [V3], r: f64) {
         for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -0.6, -0.8]] {
-            let r = 0.35_f64;
             for p in points.iter_mut() {
                 let u = [p[0] / 100.0, p[1] / 100.0, p[2] / 100.0];
                 let ang = dot(u, axis).clamp(-1.0, 1.0).acos();
@@ -457,12 +453,26 @@ mod tests {
                 }
             }
         }
-        let before = relax::flipped_faces(&points, &faces).len();
-        assert!(before > 50, "{before} retournés seulement");
-        let r = relax(&mut points, &faces, s.vertices(), 100.0, &RelaxParams::default());
-        assert_eq!(r.flipped_after_unfold, 0, "{r:?}");
-        assert!(relax::flipped_faces(&points, &faces).is_empty());
-        assert!(r.energy_after < r.energy_before);
+    }
+
+    #[test]
+    fn relaxation_defait_des_tourbillons_disjoints() {
+        for r in [0.35, 1.0] {
+            let s = icosphere(5, 100.0);
+            let (mut points, faces) = s.clone().into_parts();
+            tourbillons(&mut points, r);
+            let before = relax::flipped_faces(&points, &faces).len();
+            assert!(before > 50, "{before} retournés seulement");
+            let t = std::time::Instant::now();
+            let rp = RelaxParams {
+                area_iterations: 50,
+                ..Default::default()
+            };
+            let rep = relax(&mut points, &faces, s.vertices(), 100.0, &rp);
+            assert_eq!(rep.flipped_after_unfold, 0, "{rep:?}");
+            assert!(relax::flipped_faces(&points, &faces).is_empty());
+            assert!(rep.energy_after < rep.energy_before);
+        }
     }
 
     #[test]
