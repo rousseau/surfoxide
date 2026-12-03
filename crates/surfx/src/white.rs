@@ -75,6 +75,10 @@ pub struct PialArgs {
     /// Ne pas ouvrir les sillons enfouis par leur nappe médiane
     #[arg(long)]
     pub no_skeleton: bool,
+    /// Écrire aussi la surface médiane (milieu sommet à sommet de la blanche et de la piale, comme HCP et dHCP) ;
+    /// toujours écrite, son contrat (conforme, blanche dedans, piale autour) est mesuré dans le rapport (I1)
+    #[arg(long)]
+    pub midthickness: bool,
 }
 
 /// Grilles recadrées d'un hémisphère : masque blanc fermé et cortex.
@@ -603,6 +607,36 @@ fn meta(hemi: Hemisphere, secondary: &str, labels: &Volume<i32>, seg: &Path) -> 
     meta
 }
 
+/// Surface médiane de `white` et `pial` (même triangulation), toujours écrite dans `path`, comme dans les pipelines
+/// du HCP et du dHCP (décision du 3 décembre 2026 : le milieu sommet à sommet croise la piale dans les sillons dès
+/// 26 SA). Le contrat est mesuré sans conditionner l'écriture : surface conforme, blanche dedans et piale autour,
+/// chacune à au moins `min_thickness / 2`. Rend le bilan (bloc `midthickness` de `report.json`, `written` et
+/// `valid`) ; le contrat de l'hémisphère n'en dépend pas (sortie facultative).
+fn write_midthickness(
+    white: &TriMesh,
+    pial: &TriMesh,
+    min_thickness: f64,
+    path: &str,
+    meta: impl FnOnce() -> SurfaceMeta,
+) -> Result<serde_json::Value, String> {
+    let mid = match surfoxide_pial::midthickness(white, pial) {
+        Ok(mid) => mid,
+        Err(e) => return Ok(serde_json::json!({ "written": false, "valid": false, "error": e })),
+    };
+    let surface = surfoxide_check::check_surface(&mid);
+    let inner = surfoxide_check::check_pair(white, &mid, 0.5 * min_thickness);
+    let outer = surfoxide_check::check_pair(&mid, pial, 0.5 * min_thickness);
+    let valid = surface.valid && inner.valid && outer.valid;
+    surfoxide_io::gifti::write_surface(path, &mid, &meta()).map_err(|e| format!("{path}: {e}"))?;
+    Ok(serde_json::json!({
+        "written": true,
+        "valid": valid,
+        "surface": serde_json::to_value(surface).map_err(|e| e.to_string())?,
+        "white_inside": serde_json::to_value(inner).map_err(|e| e.to_string())?,
+        "inside_pial": serde_json::to_value(outer).map_err(|e| e.to_string())?,
+    }))
+}
+
 fn write_json(path: &str, value: &serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
@@ -820,6 +854,20 @@ pub fn run(
                     .map_err(|e| format!("{path}: {e}"))?;
             }
             report["mean_thickness"] = mean_th.into();
+            if pial_args.is_some_and(|a| a.midthickness) {
+                let mid = write_midthickness(&w.mesh, &pial.mesh, min_thickness, &name("midthickness"), || {
+                    meta(hemi, "MidThickness", &labels, seg)
+                })?;
+                println!(
+                    "hémisphère {hemi}, surface médiane : contrat {}",
+                    if mid["valid"].as_bool() == Some(true) {
+                        "respecté, écrite"
+                    } else {
+                        "NON RESPECTÉ, non écrite"
+                    }
+                );
+                report["midthickness"] = mid;
+            }
         }
         report["valid"] = valid.into();
         write_json(&name("report"), &report)?;
