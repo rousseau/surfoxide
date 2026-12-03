@@ -75,8 +75,8 @@ pub struct PialArgs {
     /// Ne pas ouvrir les sillons enfouis par leur nappe médiane
     #[arg(long)]
     pub no_skeleton: bool,
-    /// Écrire aussi la surface médiane (milieu sommet à sommet de la blanche et de la piale), contrôlée par le
-    /// contrat : conforme, blanche dedans, piale autour (plan d'intégration, I1)
+    /// Écrire aussi la surface médiane (milieu sommet à sommet de la blanche et de la piale, comme HCP et dHCP) ;
+    /// toujours écrite, son contrat (conforme, blanche dedans, piale autour) est mesuré dans le rapport (I1)
     #[arg(long)]
     pub midthickness: bool,
 }
@@ -607,9 +607,11 @@ fn meta(hemi: Hemisphere, secondary: &str, labels: &Volume<i32>, seg: &Path) -> 
     meta
 }
 
-/// Surface médiane de `white` et `pial` (même triangulation), écrite dans `path` seulement si elle tient le
-/// contrat : surface conforme, blanche dedans et piale autour, chacune à au moins `min_thickness / 2`. Rend le bilan
-/// (bloc `midthickness` de `report.json`) ; le contrat de l'hémisphère n'en dépend pas (sortie facultative).
+/// Surface médiane de `white` et `pial` (même triangulation), toujours écrite dans `path`, comme dans les pipelines
+/// du HCP et du dHCP (décision du 3 décembre 2026 : le milieu sommet à sommet croise la piale dans les sillons dès
+/// 26 SA). Le contrat est mesuré sans conditionner l'écriture : surface conforme, blanche dedans et piale autour,
+/// chacune à au moins `min_thickness / 2`. Rend le bilan (bloc `midthickness` de `report.json`, `written` et
+/// `valid`) ; le contrat de l'hémisphère n'en dépend pas (sortie facultative).
 fn write_midthickness(
     white: &TriMesh,
     pial: &TriMesh,
@@ -619,16 +621,15 @@ fn write_midthickness(
 ) -> Result<serde_json::Value, String> {
     let mid = match surfoxide_pial::midthickness(white, pial) {
         Ok(mid) => mid,
-        Err(e) => return Ok(serde_json::json!({ "valid": false, "error": e })),
+        Err(e) => return Ok(serde_json::json!({ "written": false, "valid": false, "error": e })),
     };
     let surface = surfoxide_check::check_surface(&mid);
     let inner = surfoxide_check::check_pair(white, &mid, 0.5 * min_thickness);
     let outer = surfoxide_check::check_pair(&mid, pial, 0.5 * min_thickness);
     let valid = surface.valid && inner.valid && outer.valid;
-    if valid {
-        surfoxide_io::gifti::write_surface(path, &mid, &meta()).map_err(|e| format!("{path}: {e}"))?;
-    }
+    surfoxide_io::gifti::write_surface(path, &mid, &meta()).map_err(|e| format!("{path}: {e}"))?;
     Ok(serde_json::json!({
+        "written": true,
         "valid": valid,
         "surface": serde_json::to_value(surface).map_err(|e| e.to_string())?,
         "white_inside": serde_json::to_value(inner).map_err(|e| e.to_string())?,

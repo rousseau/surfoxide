@@ -3,7 +3,8 @@
 //! La piale part de la surface blanche et garde sa connectivité (voir le module racine) : les deux surfaces ont la
 //! même triangulation, et la surface médiane est leur moyenne, comme dans les pipelines du dHCP et de FreeSurfer.
 //! Elle sert d'entrée aux outils externes (recalage sphérique par newMSM, Workbench) ; elle repasse par le contrôle
-//! du contrat avant d'être écrite (`surfx run --midthickness`).
+//! du contrat, mesuré dans le rapport sans conditionner l'écriture (`surfx run --midthickness`) : dans les sillons,
+//! le milieu sommet à sommet croise souvent la piale.
 
 use surfoxide_core::TriMesh;
 
