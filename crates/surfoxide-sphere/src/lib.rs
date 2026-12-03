@@ -432,6 +432,40 @@ mod tests {
     }
 
     #[test]
+    fn relaxation_defait_des_tourbillons_disjoints() {
+        // Trois calottes tordues (rotation autour de leur axe, d'autant plus forte qu'on est près du centre) :
+        // plis serrés en plusieurs endroits, comme les amas de retournés des cerveaux de plus de 33 SA.
+        let s = icosphere(5, 100.0);
+        let (mut points, faces) = s.clone().into_parts();
+        for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -0.6, -0.8]] {
+            let r = 0.35_f64;
+            for p in points.iter_mut() {
+                let u = [p[0] / 100.0, p[1] / 100.0, p[2] / 100.0];
+                let ang = dot(u, axis).clamp(-1.0, 1.0).acos();
+                if ang < r {
+                    let t = 4.0 * std::f64::consts::PI * (1.0 - ang / r).powi(2);
+                    // Rotation de Rodrigues d'angle t autour de axis.
+                    let (c, sn) = (t.cos(), t.sin());
+                    let k = axis;
+                    let kxp = cross(k, *p);
+                    let kp = dot(k, *p);
+                    *p = [
+                        p[0] * c + kxp[0] * sn + k[0] * kp * (1.0 - c),
+                        p[1] * c + kxp[1] * sn + k[1] * kp * (1.0 - c),
+                        p[2] * c + kxp[2] * sn + k[2] * kp * (1.0 - c),
+                    ];
+                }
+            }
+        }
+        let before = relax::flipped_faces(&points, &faces).len();
+        assert!(before > 50, "{before} retournés seulement");
+        let r = relax(&mut points, &faces, s.vertices(), 100.0, &RelaxParams::default());
+        assert_eq!(r.flipped_after_unfold, 0, "{r:?}");
+        assert!(relax::flipped_faces(&points, &faces).is_empty());
+        assert!(r.energy_after < r.energy_before);
+    }
+
+    #[test]
     fn bilan_refuse_des_triangulations_differentes() {
         assert!(distortion(&icosphere(2, 1.0), &icosphere(3, 1.0)).is_err());
     }

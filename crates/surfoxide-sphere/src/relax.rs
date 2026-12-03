@@ -33,11 +33,11 @@ fn unit(a: V3) -> V3 {
 /// Réglages de la relaxation.
 #[derive(Debug, Clone, Copy)]
 pub struct RelaxParams {
-    /// Nombre maximal de tours de correction des retournements.
+    /// Nombre maximal de tours de correction des retournements (plongements de Tutte de calottes qui s'élargissent).
     pub unfold_rounds: usize,
     /// Nombre maximal de pas de descente sur la distorsion d'aire (0 : pas de descente).
     pub area_iterations: usize,
-    /// Arrêt quand l'énergie baisse de moins de cette fraction sur 20 pas.
+    /// Arrêt quand l'énergie baisse de moins de cette fraction sur 20 passes.
     pub area_tol: f64,
     /// Poids λ du terme d'angle (MIPS) face au terme d'aire.
     pub angle_weight: f64,
@@ -46,10 +46,10 @@ pub struct RelaxParams {
 impl Default for RelaxParams {
     fn default() -> Self {
         Self {
-            unfold_rounds: 400,
-            area_iterations: 500,
+            unfold_rounds: 30,
+            area_iterations: 1000,
             area_tol: 1e-4,
-            angle_weight: 0.2,
+            angle_weight: 0.1,
         }
     }
 }
@@ -155,6 +155,60 @@ impl FaceShape {
         e
     }
 
+    /// Gradient (dans l'espace) de l'énergie locale par rapport au sommet `v`, toutes faces incidentes non
+    /// retournées : ∇a = ½ n × (c − b) pour la face (v, b, c) ; ∇|e|² = ±2 e pour les arêtes issues de v.
+    fn grad_local(&self, pts: &[V3], faces: &[[u32; 3]], v: usize, inc: &[usize], lambda: f64) -> V3 {
+        let mut g = [0.0; 3];
+        for &k in inc {
+            let f = faces[k];
+            let p = [pts[f[0] as usize], pts[f[1] as usize], pts[f[2] as usize]];
+            let kk = f.iter().position(|&w| w as usize == v).unwrap_or(0);
+            let cr = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let ar = 0.5 * norm(cr);
+            if ar <= 0.0 {
+                continue;
+            }
+            let nrm = unit(cr);
+            let ga = cross(nrm, sub(p[(kk + 2) % 3], p[(kk + 1) % 3]));
+            let ga = [0.5 * ga[0], 0.5 * ga[1], 0.5 * ga[2]];
+            let t = self.target[k];
+            let mut coef_a = 2.0 * t * (ar / t).ln() / ar;
+            let mut gd = [0.0; 3];
+            if lambda > 0.0 {
+                let ct = self.cot[k];
+                let mut d = 0.0;
+                for i in 0..3 {
+                    let ed = sub(p[(i + 2) % 3], p[(i + 1) % 3]);
+                    d += ct[i] * dot(ed, ed);
+                    let sgn = if (i + 2) % 3 == kk {
+                        2.0
+                    } else if (i + 1) % 3 == kk {
+                        -2.0
+                    } else {
+                        0.0
+                    };
+                    for x in 0..3 {
+                        gd[x] += ct[i] * sgn * ed[x];
+                    }
+                }
+                if 0.5 * d / ar > 2.0 {
+                    // d(½ D / A) = ½ dD / A − ½ D dA / A².
+                    let w = lambda * t;
+                    coef_a -= w * 0.5 * d / (ar * ar);
+                    for x in gd.iter_mut() {
+                        *x *= w * 0.5 / ar;
+                    }
+                } else {
+                    gd = [0.0; 3];
+                }
+            }
+            for x in 0..3 {
+                g[x] += coef_a * ga[x] + gd[x];
+            }
+        }
+        g
+    }
+
     fn local(&self, pts: &[V3], faces: &[[u32; 3]], v: usize, pv: V3, inc: &[usize], lambda: f64) -> f64 {
         inc.iter()
             .map(|&k| {
@@ -174,6 +228,167 @@ impl FaceShape {
     }
 }
 
+/// Amas de sommets des faces retournées (composantes connexes, voisinage d'un anneau compris).
+fn clusters(flipped: &[usize], faces: &[[u32; 3]], nb: &[Vec<u32>], n: usize) -> Vec<Vec<usize>> {
+    let mut mark = vec![false; n];
+    for &k in flipped {
+        for &v in &faces[k] {
+            mark[v as usize] = true;
+            for &w in &nb[v as usize] {
+                mark[w as usize] = true;
+            }
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut out = Vec::new();
+    for s in 0..n {
+        if !mark[s] || seen[s] {
+            continue;
+        }
+        seen[s] = true;
+        let mut comp = vec![s];
+        let mut i = 0;
+        while i < comp.len() {
+            let v = comp[i];
+            i += 1;
+            for &w in &nb[v] {
+                let w = w as usize;
+                if mark[w] && !seen[w] {
+                    seen[w] = true;
+                    comp.push(w);
+                }
+            }
+        }
+        out.push(comp);
+    }
+    out
+}
+
+/// Plongement de Tutte d'une calotte : centre c (direction moyenne de `cluster`), demi-angle d'ouverture
+/// `widen` × (angle maximal de l'amas + marge). Les sommets de la calotte atteints depuis l'amas sont placés, en
+/// projection gnomonique sur le plan tangent en c, au barycentre de leurs voisins (système résolu par gradient
+/// conjugué), le reste fixe ; puis reprojetés sur la sphère. Bord presque circulaire : plongement sans retournement
+/// (théorème de Tutte, exact pour un bord convexe).
+fn tutte_cap(points: &mut [V3], nb: &[Vec<u32>], cluster: &[usize], widen: f64, radius: f64) {
+    let c = unit(cluster.iter().fold([0.0; 3], |s, &v| {
+        let p = points[v];
+        [s[0] + p[0], s[1] + p[1], s[2] + p[2]]
+    }));
+    let cos_of = |p: V3| dot(unit(p), c).clamp(-1.0, 1.0);
+    let theta0 = cluster.iter().map(|&v| cos_of(points[v]).acos()).fold(0.0, f64::max);
+    // Arête moyenne en angle : environ 2n faces sur la sphère unité.
+    let mean_edge = (2.0 * std::f64::consts::PI / points.len() as f64).sqrt();
+    let theta = ((theta0 + 3.0 * mean_edge) * widen).min(1.2);
+    let cos_t = theta.cos();
+    // Intérieur : composante de la calotte atteinte depuis l'amas.
+    let mut index = std::collections::HashMap::new();
+    let mut inner: Vec<usize> = Vec::new();
+    for &v in cluster {
+        if cos_of(points[v]) > cos_t && !index.contains_key(&v) {
+            index.insert(v, inner.len());
+            inner.push(v);
+        }
+    }
+    let mut i = 0;
+    while i < inner.len() {
+        let v = inner[i];
+        i += 1;
+        for &w in &nb[v] {
+            let w = w as usize;
+            if !index.contains_key(&w) && cos_of(points[w]) > cos_t {
+                index.insert(w, inner.len());
+                inner.push(w);
+            }
+        }
+    }
+    if inner.is_empty() {
+        return;
+    }
+    // Bord : au moins un voisin hors de l'intérieur pour chaque composante, sinon le système est singulier.
+    if inner
+        .iter()
+        .all(|&v| nb[v].iter().all(|&w| index.contains_key(&(w as usize))))
+    {
+        return;
+    }
+    let axis = if c[0].abs() < 0.6 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let e1 = unit(cross(c, axis));
+    let e2 = cross(c, e1);
+    let plane = |p: V3| {
+        let d = dot(p, c).max(1e-3 * norm(p));
+        [dot(p, e1) / d, dot(p, e2) / d]
+    };
+    // L x = b : degré · x_v − Σ voisins intérieurs = Σ voisins du bord (deux coordonnées).
+    let m = inner.len();
+    let deg: Vec<f64> = inner.iter().map(|&v| nb[v].len() as f64).collect();
+    let mut rhs = vec![[0.0; 2]; m];
+    for (k, &v) in inner.iter().enumerate() {
+        for &w in &nb[v] {
+            if !index.contains_key(&(w as usize)) {
+                let q = plane(points[w as usize]);
+                rhs[k][0] += q[0];
+                rhs[k][1] += q[1];
+            }
+        }
+    }
+    let apply = |x: &[f64], out: &mut [f64]| {
+        for (k, &v) in inner.iter().enumerate() {
+            let mut s = deg[k] * x[k];
+            for &w in &nb[v] {
+                if let Some(&j) = index.get(&(w as usize)) {
+                    s -= x[j];
+                }
+            }
+            out[k] = s;
+        }
+    };
+    let mut sol = vec![[0.0; 2]; m];
+    for d in 0..2 {
+        let b: Vec<f64> = rhs.iter().map(|r| r[d]).collect();
+        let mut x: Vec<f64> = inner.iter().map(|&v| plane(points[v])[d]).collect();
+        let mut ax = vec![0.0; m];
+        apply(&x, &mut ax);
+        let mut r: Vec<f64> = b.iter().zip(&ax).map(|(b, a)| b - a).collect();
+        let mut p = r.clone();
+        let mut rr: f64 = r.iter().map(|v| v * v).sum();
+        let bnorm: f64 = b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-30);
+        let mut ap = vec![0.0; m];
+        for _ in 0..(10 * m).max(100) {
+            if rr.sqrt() < 1e-12 * bnorm {
+                break;
+            }
+            apply(&p, &mut ap);
+            let alpha = rr / p.iter().zip(&ap).map(|(a, b)| a * b).sum::<f64>();
+            for k in 0..m {
+                x[k] += alpha * p[k];
+                r[k] -= alpha * ap[k];
+            }
+            let rr2: f64 = r.iter().map(|v| v * v).sum();
+            let beta = rr2 / rr;
+            rr = rr2;
+            for k in 0..m {
+                p[k] = r[k] + beta * p[k];
+            }
+        }
+        for k in 0..m {
+            sol[k][d] = x[k];
+        }
+    }
+    for (k, &v) in inner.iter().enumerate() {
+        let (x, y) = (sol[k][0], sol[k][1]);
+        let q = unit([
+            c[0] + x * e1[0] + y * e2[0],
+            c[1] + x * e1[1] + y * e2[1],
+            c[2] + x * e1[2] + y * e2[2],
+        ]);
+        points[v] = [radius * q[0], radius * q[1], radius * q[2]];
+    }
+}
+
 /// Relaxe `points` (sphère de rayon `radius` centrée en 0, triangulation `faces`) vers les aires relatives et les
 /// formes des triangles de `surface` (mêmes indices). Les points sont modifiés sur place.
 pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64, params: &RelaxParams) -> RelaxReport {
@@ -183,46 +398,20 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
         let u = unit(p);
         [radius * u[0], radius * u[1], radius * u[2]]
     };
-    // (1) Retournements : moyennes des voisins, projetées, sur les sommets des faces retournées et un voisinage qui
-    // s'élargit tant que des retournements restent.
+    // (1) Retournements : chaque amas de faces retournées est remplacé par un plongement de Tutte (poids uniformes)
+    // dans une calotte qui le contient, bord fixé ; la calotte s'élargit tant que des retournements restent.
     let flipped_before = flipped_faces(points, faces).len();
     let mut rounds = 0;
-    let mut rings = 1;
+    let mut widen = 1.0;
     let mut flipped = flipped_faces(points, faces);
     while !flipped.is_empty() && rounds < params.unfold_rounds {
-        let mut active = vec![false; n];
-        for &k in &flipped {
-            for &v in &faces[k] {
-                active[v as usize] = true;
-            }
-        }
-        for _ in 0..rings {
-            let grow: Vec<usize> = (0..n).filter(|&v| active[v]).collect();
-            for v in grow {
-                for &w in &nb[v] {
-                    active[w as usize] = true;
-                }
-            }
-        }
-        for _ in 0..10 {
-            let new: Vec<(usize, V3)> = (0..n)
-                .filter(|&v| active[v])
-                .map(|v| {
-                    let s = nb[v].iter().fold([0.0; 3], |s, &w| {
-                        let p = points[w as usize];
-                        [s[0] + p[0], s[1] + p[1], s[2] + p[2]]
-                    });
-                    (v, project(s))
-                })
-                .collect();
-            for (v, p) in new {
-                points[v] = p;
-            }
+        for cluster in clusters(&flipped, faces, &nb, n) {
+            tutte_cap(points, &nb, &cluster, widen, radius);
         }
         rounds += 1;
         let next = flipped_faces(points, faces);
-        if next.len() >= flipped.len() {
-            rings = (rings + 1).min(20);
+        if next.len() >= flipped.len() || !next.is_empty() {
+            widen *= 1.3;
         }
         flipped = next;
     }
@@ -246,7 +435,6 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
         }
         let mean_edge = (4.0 * std::f64::consts::PI * radius * radius / faces.len() as f64).sqrt();
         let mut step = vec![0.1 * mean_edge; n];
-        let fd = 1e-4 * mean_edge;
         let mut history = vec![e];
         // Coloration gloutonne : deux sommets d'une même couleur ne partagent aucune face, leurs déplacements sont
         // indépendants et calculés en parallèle (résultat identique quel que soit le nombre de fils).
@@ -286,8 +474,8 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
                                 pv[2] + s1 * e1[2] + s2 * e2[2],
                             ])
                         };
-                        let g1 = (local(at(fd, 0.0)) - local(at(-fd, 0.0))) / (2.0 * fd);
-                        let g2 = (local(at(0.0, fd)) - local(at(0.0, -fd))) / (2.0 * fd);
+                        let g = shape.grad_local(pts, faces, v, inc, lambda);
+                        let (g1, g2) = (dot(g, e1), dot(g, e2));
                         let gn = (g1 * g1 + g2 * g2).sqrt();
                         if !gn.is_finite() || gn == 0.0 {
                             return (v, None, step[v]);
@@ -310,13 +498,18 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
                     step[v] = h;
                 }
             }
-            e = shape.total(points, faces, lambda);
             steps += 1;
-            history.push(e);
-            if history.len() > 20 && history[history.len() - 21] - e < params.area_tol * history[history.len() - 21] {
-                break;
+            // Arrêt : l'énergie, mesurée toutes les 20 passes, baisse de moins de `area_tol` (relatif).
+            if steps % 20 == 0 {
+                e = shape.total(points, faces, lambda);
+                let last = *history.last().unwrap_or(&e);
+                history.push(e);
+                if last - e < params.area_tol * last {
+                    break;
+                }
             }
         }
+        e = shape.total(points, faces, lambda);
     }
     RelaxReport {
         flipped_before,
@@ -331,6 +524,34 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gradient_local_contre_differences_finies() {
+        let surface = [[0.0, 0.0, 0.0], [1.0, 0.1, 0.0], [0.2, 0.9, 0.1], [1.1, 1.2, 0.3]];
+        let faces = [[0u32, 1, 2], [1, 3, 2]];
+        let sphere = [[1.0, 0.1, 0.05], [0.9, 0.45, 0.0], [0.85, 0.05, 0.4], [0.7, 0.5, 0.45]];
+        let shape = FaceShape::new(&surface, &faces, &sphere);
+        for lambda in [0.0, 0.7] {
+            for v in 0..4 {
+                let inc: Vec<usize> = (0..2).filter(|&k| faces[k].contains(&(v as u32))).collect();
+                let g = shape.grad_local(&sphere, &faces, v, &inc, lambda);
+                for d in 0..3 {
+                    let h = 1e-6;
+                    let (mut p, mut m) = (sphere[v], sphere[v]);
+                    p[d] += h;
+                    m[d] -= h;
+                    let fd = (shape.local(&sphere, &faces, v, p, &inc, lambda)
+                        - shape.local(&sphere, &faces, v, m, &inc, lambda))
+                        / (2.0 * h);
+                    assert!(
+                        (fd - g[d]).abs() < 1e-5 * (1.0 + fd.abs()),
+                        "λ {lambda}, sommet {v}, axe {d} : {fd} contre {}",
+                        g[d]
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn gradient_de_l_aire_contre_differences_finies() {
