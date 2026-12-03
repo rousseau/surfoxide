@@ -5723,6 +5723,7 @@ dependencies = [
 name = "surfoxide-sphere"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "surfoxide-core",
  "surfoxide-metrics",
 ]
