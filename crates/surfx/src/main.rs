@@ -459,8 +459,9 @@ fn run_sphere(
     let secs = t0.elapsed().as_secs_f64();
     if let Some(x) = &relax {
         println!(
-            "relaxation : carte conforme {} retournés{}, départ {} → {} après les calottes ({} tours) → {} après la descente, énergie {:.4e} → {:.4e} ({} pas)",
+            "relaxation : carte conforme {} retournés ({} perçages){}, départ {} → {} après les calottes ({} tours) → {} après la descente, énergie {:.4e} → {:.4e} ({} pas)",
             x.conformal_flipped,
+            x.punctures,
             if x.fallback { ", repli de Floater (poids positifs)" } else { "" },
             x.flipped_before,
             x.flipped_after_unfold,
@@ -486,6 +487,7 @@ fn run_sphere(
             "flipped_before": x.flipped_before,
             "conformal_flipped": x.conformal_flipped,
             "fallback": x.fallback,
+            "punctures": x.punctures,
             "flipped_after_unfold": x.flipped_after_unfold,
             "flipped_after": x.flipped_after,
             "unfold_rounds": x.unfold_rounds,

@@ -276,11 +276,19 @@ fn floater_plane(mesh: &TriMesh, face: usize, params: &SphereParams, band: (f64,
 
 /// Sphère de repli ([`floater_plane`]) : même équilibrage que la sphère conforme. Rend la sphère et son bilan.
 pub fn floater_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh, SphereReport), String> {
+    floater_sphere_at(mesh, params, default_face(&face_areas(mesh.vertices(), mesh.faces())))
+}
+
+/// Sphère de repli, face `face` retirée.
+pub fn floater_sphere_at(
+    mesh: &TriMesh,
+    params: &SphereParams,
+    face: usize,
+) -> Result<(TriMesh, SphereReport), String> {
+    if face >= mesh.n_faces() {
+        return Err("sphère : face invalide".into());
+    }
     let areas = face_areas(mesh.vertices(), mesh.faces());
-    let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
-    let face = (0..areas.len())
-        .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
-        .ok_or("sphère : surface vide")?;
     let (z, iterations, residual) = floater_plane(mesh, face, params, FLOATER_BAND)?;
     let vertices = plane_to_sphere(mesh, &areas, z, params.radius);
     let sphere = TriMesh::new(vertices, mesh.faces().to_vec()).map_err(|e| format!("sphère : {e}"))?;
@@ -293,17 +301,86 @@ pub fn floater_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh,
 /// Sphère conforme de `mesh` (surface fermée de genre 0), même triangulation, centrée en 0, de rayon
 /// `params.radius`, orientée comme la surface. Rend la sphère et son bilan.
 pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMesh, SphereReport), String> {
-    let n = mesh.n_vertices();
-    if n < 4 {
+    if mesh.n_vertices() < 4 {
         return Err("sphère : surface trop petite".into());
+    }
+    let face = default_face(&face_areas(mesh.vertices(), mesh.faces()));
+    conformal_sphere_at(mesh, params, face)
+}
+
+/// Point de perçage par défaut : face d'aire la plus proche de la moyenne (triangle bien formé).
+fn default_face(areas: &[f64]) -> usize {
+    let mean_area = areas.iter().sum::<f64>() / areas.len().max(1) as f64;
+    (0..areas.len())
+        .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
+        .unwrap_or(0)
+}
+
+/// Face de perçage pour un nouvel essai : dans le plus grand amas de faces retournées (faces reliées par un sommet),
+/// la face la plus proche, sur la surface, du centre de l'amas. Les retournements viennent surtout de régions
+/// tassées par la carte (lobes en saillie, positions sous la précision du calcul) ; percer dans la région l'étale.
+fn crowded_face(mesh: &TriMesh, flipped: &[usize]) -> Option<usize> {
+    let v = mesh.vertices();
+    let faces = mesh.faces();
+    let mut by_vertex: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+    for &k in flipped {
+        for &i in &faces[k] {
+            by_vertex.entry(i).or_default().push(k);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut best: Vec<usize> = Vec::new();
+    for &k0 in flipped {
+        if !seen.insert(k0) {
+            continue;
+        }
+        let mut comp = vec![k0];
+        let mut i = 0;
+        while i < comp.len() {
+            let k = comp[i];
+            i += 1;
+            for &w in &faces[k] {
+                for &k2 in &by_vertex[&w] {
+                    if seen.insert(k2) {
+                        comp.push(k2);
+                    }
+                }
+            }
+        }
+        if comp.len() > best.len() {
+            best = comp;
+        }
+    }
+    let centroid = |k: usize| {
+        let f = faces[k];
+        let (a, b, c) = (v[f[0] as usize], v[f[1] as usize], v[f[2] as usize]);
+        [
+            (a[0] + b[0] + c[0]) / 3.0,
+            (a[1] + b[1] + c[1]) / 3.0,
+            (a[2] + b[2] + c[2]) / 3.0,
+        ]
+    };
+    let m = best.len() as f64;
+    let c = best.iter().fold([0.0; 3], |s, &k| {
+        let p = centroid(k);
+        [s[0] + p[0] / m, s[1] + p[1] / m, s[2] + p[2] / m]
+    });
+    best.into_iter()
+        .min_by(|&a, &b| norm(sub(centroid(a), c)).total_cmp(&norm(sub(centroid(b), c))))
+}
+
+/// Sphère conforme percée dans la face `face`.
+pub fn conformal_sphere_at(
+    mesh: &TriMesh,
+    params: &SphereParams,
+    face: usize,
+) -> Result<(TriMesh, SphereReport), String> {
+    let n = mesh.n_vertices();
+    if n < 4 || face >= mesh.n_faces() {
+        return Err("sphère : surface trop petite ou face de perçage invalide".into());
     }
     let v = mesh.vertices();
     let areas = face_areas(v, mesh.faces());
-    // Point de perçage : centre de la face d'aire médiane la plus proche de la moyenne (triangle bien formé).
-    let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
-    let face = (0..areas.len())
-        .min_by(|&a, &b| (areas[a] - mean_area).abs().total_cmp(&(areas[b] - mean_area).abs()))
-        .unwrap();
     let (fv, br, bi) = dirac_derivative(mesh, face);
     // Jauge : le sommet le plus éloigné de la face percée est fixé à 0 (le système réduit est défini positif).
     let centre = {
@@ -376,13 +453,34 @@ pub fn relaxed_sphere(
     params: &SphereParams,
     relax_params: &RelaxParams,
 ) -> Result<(TriMesh, SphereReport, RelaxReport), String> {
-    let (mut sphere, mut conformal) = conformal_sphere(mesh, params)?;
+    let mut face = default_face(&face_areas(mesh.vertices(), mesh.faces()));
+    let (mut sphere, mut conformal) = conformal_sphere_at(mesh, params, face)?;
     let conformal_flipped = conformal.flipped;
     let mut fallback = false;
-    // Carte conforme avec retournements (poids cotangents négatifs des triangles obtus) : plongement de Floater à
-    // poids positifs, gardé s'il en a moins.
+    // Carte conforme avec retournements : nouveaux perçages dans le plus grand amas retourné (au plus trois), puis
+    // plongement de Floater à poids positifs ; chaque essai n'est gardé que s'il a moins de retournés.
+    let mut punctures = 1;
+    let mut tried = vec![face];
+    while conformal.flipped > 0 && punctures < 4 {
+        let flipped = relax::flipped_faces(sphere.vertices(), sphere.faces());
+        let Some(next) = crowded_face(mesh, &flipped) else {
+            break;
+        };
+        if tried.contains(&next) {
+            break;
+        }
+        tried.push(next);
+        punctures += 1;
+        if let Ok((s, r)) = conformal_sphere_at(mesh, params, next) {
+            if r.flipped < conformal.flipped {
+                sphere = s;
+                conformal = r;
+                face = next;
+            }
+        }
+    }
     if conformal.flipped > 0 {
-        if let Ok((s, r)) = floater_sphere(mesh, params) {
+        if let Ok((s, r)) = floater_sphere_at(mesh, params, face) {
             if r.flipped < conformal.flipped {
                 sphere = s;
                 conformal = r;
@@ -394,6 +492,7 @@ pub fn relaxed_sphere(
     let mut r = relax(&mut points, &faces, mesh.vertices(), params.radius, relax_params);
     r.conformal_flipped = conformal_flipped;
     r.fallback = fallback;
+    r.punctures = punctures;
     let sphere = TriMesh::new(points, faces).map_err(|e| format!("sphère : {e}"))?;
     let mut report = distortion(mesh, &sphere)?;
     report.iterations = conformal.iterations;
@@ -684,6 +783,8 @@ mod essais {
         let (_, c) = conformal_sphere(&mesh, &p).unwrap();
         let (_, f) = floater_sphere(&mesh, &p).unwrap();
         eprintln!("conforme {c:?}\nFloater {f:?}");
+        let (_, rs, rr) = relaxed_sphere(&mesh, &p, &RelaxParams::default()).unwrap();
+        eprintln!("chaîne complète : {rr:?}\n  {rs:?}");
         // Retournés du plan lui-même, selon les bornes des poids.
         let areas = face_areas(mesh.vertices(), mesh.faces());
         let mean_area = areas.iter().sum::<f64>() / areas.len() as f64;
@@ -703,6 +804,29 @@ mod essais {
                     }
                 })
                 .count();
+            // Aires signées (déterminants) des retournés, rapportées à la médiane des |déterminants|.
+            let dets: Vec<(usize, f64)> = mesh
+                .faces()
+                .iter()
+                .enumerate()
+                .filter(|&(k, _)| k != face)
+                .map(|(k, f)| {
+                    let (a, b, c) = (z[f[0] as usize], z[f[1] as usize], z[f[2] as usize]);
+                    (k, (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0))
+                })
+                .collect();
+            let mut mags: Vec<f64> = dets.iter().map(|d| d.1.abs()).collect();
+            mags.sort_by(f64::total_cmp);
+            let med = mags[mags.len() / 2];
+            let neg: Vec<f64> = dets.iter().filter(|d| d.1 <= 0.0).map(|d| d.1.abs() / med).collect();
+            let (lo, hi) = neg
+                .iter()
+                .fold((f64::INFINITY, 0.0f64), |(l, h), &x| (l.min(x), h.max(x)));
+            let coords = z.iter().map(|p| p.0.abs().max(p.1.abs())).fold(f64::INFINITY, f64::min);
+            eprintln!(
+                "  |aire signée| des retournés / médiane : {lo:.1e} à {hi:.1e} ; médiane {med:.1e}, plus petit 1e-quantile {:.1e}, plus petite coordonnée {coords:.1e}",
+                mags[mags.len() / 1000]
+            );
             let sph = plane_to_sphere(&mesh, &areas, z, 100.0);
             let on_sphere = relax::flipped_faces(&sph, mesh.faces()).len();
             eprintln!("bornes {band:?} : plan {bad} retournés, sphère {on_sphere}, {it} itérations, résidu {res:.1e}");

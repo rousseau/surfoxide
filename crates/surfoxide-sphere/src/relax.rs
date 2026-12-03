@@ -61,6 +61,8 @@ pub struct RelaxReport {
     pub conformal_flipped: usize,
     /// Départ du plongement de Floater (repli) au lieu de la carte conforme.
     pub fallback: bool,
+    /// Cartes conformes calculées (perçages essayés).
+    pub punctures: usize,
     pub flipped_before: usize,
     pub flipped_after_unfold: usize,
     /// Retournés restant après la descente (qui déplie aussi ce que les calottes n'ont pas défait).
@@ -602,6 +604,7 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
     RelaxReport {
         conformal_flipped: flipped_before,
         fallback: false,
+        punctures: 1,
         flipped_before,
         flipped_after_unfold,
         flipped_after: flipped_faces(points, faces).len(),
