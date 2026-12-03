@@ -14,6 +14,9 @@
 use surfoxide_core::TriMesh;
 use surfoxide_metrics::sparse::{conjugate_gradient, Csr};
 
+pub mod relax;
+pub use relax::{relax, RelaxParams, RelaxReport};
+
 type V3 = [f64; 3];
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -259,6 +262,23 @@ pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMes
     Ok((sphere, report))
 }
 
+/// Sphère conforme ([`conformal_sphere`]) puis relaxée ([`relax`]) : retournements défaits, distorsion d'aire réduite
+/// sans retournement. Rend la sphère, son bilan final et celui de la relaxation.
+pub fn relaxed_sphere(
+    mesh: &TriMesh,
+    params: &SphereParams,
+    relax_params: &RelaxParams,
+) -> Result<(TriMesh, SphereReport, RelaxReport), String> {
+    let (sphere, conformal) = conformal_sphere(mesh, params)?;
+    let (mut points, faces) = sphere.into_parts();
+    let r = relax(&mut points, &faces, mesh.vertices(), params.radius, relax_params);
+    let sphere = TriMesh::new(points, faces).map_err(|e| format!("sphère : {e}"))?;
+    let mut report = distortion(mesh, &sphere)?;
+    report.iterations = conformal.iterations;
+    report.residual = conformal.residual;
+    Ok((sphere, report, r))
+}
+
 /// Angles des coins d'une face (radians).
 fn corner_angles(a: V3, b: V3, c: V3) -> [f64; 3] {
     let ang = |p: V3, q: V3, r: V3| {
@@ -368,6 +388,47 @@ mod tests {
         // Surface orientée vers l'intérieur : la sphère l'est aussi (même triangulation), sans triangle retourné au
         // sens de cette orientation, puisque le bilan suit l'orientation des faces.
         assert!(sphere.signed_volume() < 0.0 || r.flipped == 0);
+    }
+
+    #[test]
+    fn relaxation_reduit_l_aire_sans_retournement() {
+        let s = transformed(&icosphere(4, 1.0), |p| {
+            let bump = 1.0 + 0.2 * (5.0 * p[0]).sin() * (4.0 * p[1]).cos();
+            [40.0 * p[0] * bump, 25.0 * p[1] * bump, 18.0 * p[2] * bump]
+        });
+        let (_, conformal) = conformal_sphere(&s, &SphereParams::default()).unwrap();
+        let (sphere, r, relax) = relaxed_sphere(&s, &SphereParams::default(), &RelaxParams::default()).unwrap();
+        assert_eq!(r.flipped, 0);
+        assert!(relax.energy_after < 0.5 * relax.energy_before, "{relax:?}");
+        assert!(
+            r.area_log_median < 0.5 * conformal.area_log_median,
+            "{} contre {}",
+            r.area_log_median,
+            conformal.area_log_median
+        );
+        for p in sphere.vertices() {
+            assert!((norm(*p) - 100.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn relaxation_defait_les_retournements() {
+        let s = icosphere(4, 100.0);
+        let (mut points, faces) = s.clone().into_parts();
+        // Plie une calotte : quelques sommets passent de l'autre côté de leurs voisins.
+        for p in points.iter_mut().filter(|p| p[2] > 90.0) {
+            let (x, y) = (p[0], p[1]);
+            p[0] = -1.8 * x;
+            p[1] = 1.8 * y;
+            let u = 100.0 / norm(*p);
+            *p = [p[0] * u, p[1] * u, p[2] * u];
+        }
+        let before = relax::flipped_faces(&points, &faces).len();
+        assert!(before > 0);
+        let r = relax(&mut points, &faces, s.vertices(), 100.0, &RelaxParams::default());
+        assert_eq!(r.flipped_before, before);
+        assert_eq!(r.flipped_after_unfold, 0);
+        assert!(relax::flipped_faces(&points, &faces).is_empty());
     }
 
     #[test]

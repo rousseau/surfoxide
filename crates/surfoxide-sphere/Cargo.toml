@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+rayon = { workspace = true }
 surfoxide-core = { path = "../surfoxide-core" }
 surfoxide-metrics = { path = "../surfoxide-metrics" }

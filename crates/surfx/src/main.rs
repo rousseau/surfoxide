@@ -266,6 +266,15 @@ enum Command {
         /// Bilan JSON
         #[arg(long)]
         json: Option<PathBuf>,
+        /// Carte conforme seule, sans la relaxation (retournements défaits, distorsion d'aire réduite)
+        #[arg(long)]
+        conformal_only: bool,
+        /// Poids du terme d'angle de la relaxation face au terme d'aire
+        #[arg(long, default_value_t = surfoxide_sphere::RelaxParams::default().angle_weight)]
+        angle_weight: f64,
+        /// Nombre maximal de passes de la relaxation sur la distorsion d'aire
+        #[arg(long, default_value_t = surfoxide_sphere::RelaxParams::default().area_iterations)]
+        relax_iterations: usize,
     },
     /// Contrôle de la segmentation par hémisphère : contact substance blanche–fond (mm²) et part du bord externe du
     /// cortex au contact du fond (tissu étiqueté fond)
@@ -428,6 +437,8 @@ fn run_sphere(
     out: Option<&std::path::Path>,
     reference: Option<&std::path::Path>,
     json: Option<&std::path::Path>,
+    conformal_only: bool,
+    relax_params: &surfoxide_sphere::RelaxParams,
 ) -> Result<(), String> {
     let (mesh, meta) = match surface.extension().and_then(|e| e.to_str()) {
         Some("gii") => surfoxide_io::gifti::read_surface(surface).map_err(|e| format!("{}: {e}", surface.display()))?,
@@ -437,8 +448,21 @@ fn run_sphere(
         ),
     };
     let t0 = Instant::now();
-    let (sphere, report) = surfoxide_sphere::conformal_sphere(&mesh, &surfoxide_sphere::SphereParams::default())?;
+    let params = surfoxide_sphere::SphereParams::default();
+    let (sphere, report, relax) = if conformal_only {
+        let (s, r) = surfoxide_sphere::conformal_sphere(&mesh, &params)?;
+        (s, r, None)
+    } else {
+        let (s, r, x) = surfoxide_sphere::relaxed_sphere(&mesh, &params, relax_params)?;
+        (s, r, Some(x))
+    };
     let secs = t0.elapsed().as_secs_f64();
+    if let Some(x) = &relax {
+        println!(
+            "relaxation : retournés {} → {} ({} tours), énergie {:.4e} → {:.4e} ({} pas)",
+            x.flipped_before, x.flipped_after_unfold, x.unfold_rounds, x.energy_before, x.energy_after, x.area_steps
+        );
+    }
     println!(
         "sphère : {} sommets, {} triangles retournés, distorsion d'aire |ln| médiane {:.3} (95e centile {:.3}), angle moyen {:.2}°, {} itérations, {secs:.1} s",
         mesh.n_vertices(),
@@ -449,6 +473,16 @@ fn run_sphere(
         report.iterations
     );
     let mut value = serde_json::json!({ "surface": surface.display().to_string(), "sphere": sphere_json(&report), "seconds": secs });
+    if let Some(x) = &relax {
+        value["relax"] = serde_json::json!({
+            "flipped_before": x.flipped_before,
+            "flipped_after_unfold": x.flipped_after_unfold,
+            "unfold_rounds": x.unfold_rounds,
+            "energy_before": x.energy_before,
+            "energy_after": x.energy_after,
+            "area_steps": x.area_steps,
+        });
+    }
     if let Some(path) = reference {
         let other = surfoxide_io::read_mesh(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let r = surfoxide_sphere::distortion(&mesh, &other)?;
@@ -665,7 +699,21 @@ fn main() -> ExitCode {
             out,
             reference,
             json,
-        } => run_sphere(&surface, out.as_deref(), reference.as_deref(), json.as_deref()),
+            conformal_only,
+            angle_weight,
+            relax_iterations,
+        } => run_sphere(
+            &surface,
+            out.as_deref(),
+            reference.as_deref(),
+            json.as_deref(),
+            conformal_only,
+            &surfoxide_sphere::RelaxParams {
+                angle_weight,
+                area_iterations: relax_iterations,
+                ..Default::default()
+            },
+        ),
         Command::Eval {
             surface,
             seg,
