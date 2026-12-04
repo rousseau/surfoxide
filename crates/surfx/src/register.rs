@@ -9,6 +9,10 @@
 //! centrées réduites avant newMSM : notre `sulc` est la DPF* sans dimension, celui de l'atlas est en mm, et l'étape
 //! affine compare des carrés d'écarts.
 //!
+//! La paramétrisation sphérique n'est définie qu'à une rotation près : avant newMSM, la sphère du sujet est orientée
+//! comme celle de l'atlas par ses directions anatomiques (`--surface`, la blanche dont elle est issue ; voir
+//! `orient`), l'étape affine de newMSM ne rattrapant pas une rotation de l'ordre de 100°.
+//!
 //! Sorties de `surfx register --out <préfixe>` :
 //! - `<préfixe>_sphere.reg.surf.gii` : sphère recalée (triangulation du sujet, dans l'espace de la sphère de l'atlas) ;
 //! - `<préfixe>_desc-atlas.shape.gii` : champs de l'atlas (`sulc`, `curvature`) rééchantillonnés sur les sommets du
@@ -103,6 +107,10 @@ pub struct RegisterArgs {
     /// Sphère du sujet (`surfx sphere`), GIfTI
     #[arg(long)]
     pub sphere: PathBuf,
+    /// Surface blanche du sujet dont la sphère est issue (même triangulation) : sert à orienter la sphère comme
+    /// l'anatomie avant newMSM
+    #[arg(long)]
+    pub surface: PathBuf,
     /// Profondeur sulcale du sujet sur les sommets de la sphère (`.shape.gii`)
     #[arg(long)]
     pub sulc: PathBuf,
@@ -149,6 +157,7 @@ struct Atlas {
     sulc: Vec<f64>,
     curv: Vec<f64>,
     midthickness: TriMesh,
+    white: TriMesh,
 }
 
 fn atlas_file(dir: &Path, week: u32, left: bool, name: &str) -> PathBuf {
@@ -189,11 +198,18 @@ fn load_atlas(dir: &Path, week: u32, left: bool) -> Result<Atlas, String> {
             "atlas semaine {week} : sphère et surface médiane de triangulations différentes"
         ));
     }
+    let (white, _) = read_surface(&atlas_file(dir, week, left, "wm.surf.gii"))?;
+    if white.faces() != sphere.faces() {
+        return Err(format!(
+            "atlas semaine {week} : sphère et blanche de triangulations différentes"
+        ));
+    }
     Ok(Atlas {
         sphere,
         sulc,
         curv,
         midthickness,
+        white,
     })
 }
 
@@ -256,6 +272,9 @@ fn newmsm_stage(
     trans: Option<&Path>,
 ) -> Result<(PathBuf, f64), String> {
     let conf_path = work.join(format!("{name}.conf"));
+    // `--numthreads` n'est accepté que dans le fichier de réglage (newMSM sort en erreur sans message en ligne de
+    // commande).
+    let conf = format!("{}\n--numthreads={}\n", conf.trim_end(), args.threads.max(1));
     std::fs::write(&conf_path, conf).map_err(|e| format!("{}: {e}", conf_path.display()))?;
     let base = work.join(format!("{name}."));
     let mut cmd = Command::new(&args.newmsm);
@@ -264,8 +283,7 @@ fn newmsm_stage(
         .arg(format!("--indata={}", indata.display()))
         .arg(format!("--refdata={}", refdata.display()))
         .arg(format!("--conf={}", conf_path.display()))
-        .arg(format!("--out={}", base.display()))
-        .arg(format!("--numthreads={}", args.threads.max(1)));
+        .arg(format!("--out={}", base.display()));
     if let Some(t) = trans {
         cmd.arg(format!("--trans={}", t.display()));
     }
@@ -423,6 +441,171 @@ fn correlation(loc: &SphereLocator, at: &[surfoxide_sphere::Location], atlas: &[
     pearson(subject, &a)
 }
 
+type M3 = [[f64; 3]; 3];
+
+/// Directions unitaires des sommets vus du centre de gravité des sommets.
+fn directions(mesh: &TriMesh) -> Vec<V3> {
+    let v = mesh.vertices();
+    let n = v.len().max(1) as f64;
+    let c: V3 = std::array::from_fn(|k| v.iter().map(|p| p[k]).sum::<f64>() / n);
+    v.iter()
+        .map(|p| {
+            let d: V3 = std::array::from_fn(|k| p[k] - c[k]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-300);
+            d.map(|x| x / l)
+        })
+        .collect()
+}
+
+fn apply(r: &M3, p: V3) -> V3 {
+    std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
+}
+
+fn transpose(r: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| r[j][i]))
+}
+
+fn product(a: &M3, b: &M3) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+/// Rotation R qui minimise Σ |R uᵢ − dᵢ|² (méthode des quaternions de Horn ; vecteur propre de la plus grande valeur
+/// propre de la matrice 4 × 4, par la méthode de Jacobi).
+#[allow(clippy::needless_range_loop)]
+fn best_rotation(u: &[V3], d: &[V3]) -> M3 {
+    let mut s = [[0.0; 3]; 3];
+    for (a, b) in u.iter().zip(d) {
+        for i in 0..3 {
+            for j in 0..3 {
+                s[i][j] += a[i] * b[j];
+            }
+        }
+    }
+    let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = s;
+    let mut n = [
+        [xx + yy + zz, yz - zy, zx - xz, xy - yx],
+        [yz - zy, xx - yy - zz, xy + yx, zx + xz],
+        [zx - xz, xy + yx, -xx + yy - zz, yz + zy],
+        [xy - yx, zx + xz, yz + zy, -xx - yy + zz],
+    ];
+    let mut vecs = [[0.0; 4]; 4];
+    for (i, row) in vecs.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+    for _ in 0..100 {
+        let mut off = 0.0;
+        for p in 0..4 {
+            for q in p + 1..4 {
+                off += n[p][q] * n[p][q];
+            }
+        }
+        if off < 1e-30 {
+            break;
+        }
+        for p in 0..4 {
+            for q in p + 1..4 {
+                if n[p][q].abs() < 1e-300 {
+                    continue;
+                }
+                let theta = (n[q][q] - n[p][p]) / (2.0 * n[p][q]);
+                let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                let t = if theta == 0.0 { 1.0 } else { t };
+                let c = 1.0 / (t * t + 1.0).sqrt();
+                let sn = t * c;
+                for k in 0..4 {
+                    let (a, b) = (n[k][p], n[k][q]);
+                    n[k][p] = c * a - sn * b;
+                    n[k][q] = sn * a + c * b;
+                }
+                for k in 0..4 {
+                    let (a, b) = (n[p][k], n[q][k]);
+                    n[p][k] = c * a - sn * b;
+                    n[q][k] = sn * a + c * b;
+                }
+                for row in vecs.iter_mut() {
+                    let (a, b) = (row[p], row[q]);
+                    row[p] = c * a - sn * b;
+                    row[q] = sn * a + c * b;
+                }
+            }
+        }
+    }
+    let k = (0..4).max_by(|&a, &b| n[a][a].total_cmp(&n[b][b])).unwrap_or(0);
+    let (w, x, y, z) = (vecs[0][k], vecs[1][k], vecs[2][k], vecs[3][k]);
+    [
+        [
+            w * w + x * x - y * y - z * z,
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            w * w - x * x + y * y - z * z,
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            w * w - x * x - y * y + z * z,
+        ],
+    ]
+}
+
+/// Cosinus médian entre les directions `u` tournées par `r` et les directions `d`.
+fn median_cos(r: &M3, u: &[V3], d: &[V3]) -> f64 {
+    let mut c: Vec<f64> = u
+        .iter()
+        .zip(d)
+        .map(|(a, b)| {
+            let a = apply(r, *a);
+            a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        })
+        .collect();
+    c.sort_by(f64::total_cmp);
+    c[c.len() / 2]
+}
+
+const IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Oriente la sphère d'un sujet comme celle de l'atlas : la paramétrisation sphérique n'est définie qu'à une rotation
+/// près (perçage, équilibrage), alors que newMSM, comme l'atlas, suppose les directions de la sphère proches de celles
+/// de l'anatomie. Rs aligne les directions de la sphère du sujet sur celles de sa blanche (vues de son centre de
+/// gravité), Ra celles de la sphère de l'atlas sur sa blanche ; les deux blanches sont supposées dans des repères
+/// d'orientation voisine (RAS), et la sphère orientée est Raᵀ Rs u. newMSM rattrape ensuite le reste (étape affine).
+fn orient(sphere: &TriMesh, surface: &TriMesh, atlas: &Atlas) -> Result<(TriMesh, serde_json::Value), String> {
+    if surface.faces() != sphere.faces() {
+        return Err("la surface et la sphère du sujet n'ont pas la même triangulation".into());
+    }
+    let (u, d) = (directions(sphere), directions(surface));
+    let rs = best_rotation(&u, &d);
+    let (ua, da) = (directions(&atlas.sphere), directions(&atlas.white));
+    let ra = best_rotation(&ua, &da);
+    let r = product(&transpose(&ra), &rs);
+    let angle = (((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0).clamp(-1.0, 1.0))
+        .acos()
+        .to_degrees();
+    let oriented = TriMesh::new(
+        on_sphere(sphere).vertices().iter().map(|&p| apply(&r, p)).collect(),
+        sphere.faces().to_vec(),
+    )
+    .map_err(|e| format!("sphère orientée : {e:?}"))?;
+    let report = serde_json::json!({
+        "subject_cos_raw": median_cos(&IDENTITY, &u, &d),
+        "subject_cos_rotated": median_cos(&rs, &u, &d),
+        "atlas_cos_raw": median_cos(&IDENTITY, &ua, &da),
+        "atlas_cos_rotated": median_cos(&ra, &ua, &da),
+        "rotation_deg": angle,
+    });
+    println!(
+        "orientation : sphère du sujet tournée de {angle:.1}° (cosinus médian sphère–blanche {:.3} → {:.3} ; atlas {:.3} → {:.3})",
+        report["subject_cos_raw"].as_f64().unwrap_or(f64::NAN),
+        report["subject_cos_rotated"].as_f64().unwrap_or(f64::NAN),
+        report["atlas_cos_raw"].as_f64().unwrap_or(f64::NAN),
+        report["atlas_cos_rotated"].as_f64().unwrap_or(f64::NAN),
+    );
+    Ok((oriented, report))
+}
+
 pub fn run(args: &RegisterArgs) -> Result<(), String> {
     let t0 = Instant::now();
     let (sphere, meta) = read_surface(&args.sphere)?;
@@ -431,15 +614,19 @@ pub fn run(args: &RegisterArgs) -> Result<(), String> {
     let sulc = read_field(&args.sulc, n)?;
     let curv = args.curv.as_deref().map(|p| read_field(p, n)).transpose()?;
     let atlas = load_atlas(&args.msm.atlas_dir, args.atlas, left)?;
+    let (surface, _) = read_surface(&args.surface)?;
+    let (oriented, orientation) = orient(&sphere, &surface, &atlas)?;
     let work = with_suffix(&args.out, "_newmsm");
-    let (reg, stages) = register_sphere(&args.msm, &work, &sphere, &sulc, curv.as_deref(), &atlas, left)?;
-    let check = sphere_check(&on_sphere(&sphere), &reg)?;
+    let (reg, stages) = register_sphere(&args.msm, &work, &oriented, &sulc, curv.as_deref(), &atlas, left)?;
+    let check = sphere_check(&oriented, &reg)?;
 
-    // Corrélations avant (sphère du sujet telle quelle) et après recalage.
+    // Corrélations : sphère du sujet telle quelle, orientée (avant newMSM) et recalée.
     let atlas_loc = SphereLocator::new(&atlas.sphere);
-    let before = atlas_loc.locate_all(on_sphere(&sphere).vertices());
+    let raw = atlas_loc.locate_all(on_sphere(&sphere).vertices());
+    let before = atlas_loc.locate_all(oriented.vertices());
     let after = atlas_loc.locate_all(reg.vertices());
     let mut corr = serde_json::json!({
+        "sulc_raw": correlation(&atlas_loc, &raw, &atlas.sulc, &sulc),
         "sulc_before": correlation(&atlas_loc, &before, &atlas.sulc, &sulc),
         "sulc_after": correlation(&atlas_loc, &after, &atlas.sulc, &sulc),
     });
@@ -448,7 +635,8 @@ pub fn run(args: &RegisterArgs) -> Result<(), String> {
         corr["curv_after"] = correlation(&atlas_loc, &after, &atlas.curv, c).into();
     }
     println!(
-        "corrélation du sulc avec l'atlas : {:.3} avant, {:.3} après",
+        "corrélation du sulc avec l'atlas : {:.3} brute, {:.3} orientée (avant newMSM), {:.3} après",
+        corr["sulc_raw"].as_f64().unwrap_or(f64::NAN),
         corr["sulc_before"].as_f64().unwrap_or(f64::NAN),
         corr["sulc_after"].as_f64().unwrap_or(f64::NAN)
     );
@@ -508,6 +696,7 @@ pub fn run(args: &RegisterArgs) -> Result<(), String> {
         "atlas_week": args.atlas,
         "hemi": if left { "L" } else { "R" },
         "vertices": n,
+        "orientation": orientation,
         "stages": stages,
         "registered": check,
         "valid": check["flipped"] == 0,
@@ -636,9 +825,19 @@ pub fn run_synthetic(args: &SyntheticArgs) -> Result<(), String> {
     }
     let p = with_suffix(&args.out, "_warped.sphere.surf.gii");
     gifti::write_surface(&p, &warped, &sphere_meta(left)).map_err(|e| format!("{}: {e}", p.display()))?;
+    // Même chaîne qu'un sujet : orientation par la blanche (celle de l'atlas), puis newMSM.
+    let (oriented, orientation) = orient(&warped, &atlas.white, &atlas)?;
     let work = with_suffix(&args.out, "_newmsm");
-    let (reg, stages) = register_sphere(&args.msm, &work, &warped, &atlas.sulc, Some(&atlas.curv), &atlas, left)?;
-    let check = sphere_check(&warped, &reg)?;
+    let (reg, stages) = register_sphere(
+        &args.msm,
+        &work,
+        &oriented,
+        &atlas.sulc,
+        Some(&atlas.curv),
+        &atlas,
+        left,
+    )?;
+    let check = sphere_check(&oriented, &reg)?;
     let p = with_suffix(&args.out, "_sphere.reg.surf.gii");
     gifti::write_surface(&p, &reg, &sphere_meta(left)).map_err(|e| format!("{}: {e}", p.display()))?;
 
@@ -654,13 +853,14 @@ pub fn run_synthetic(args: &SyntheticArgs) -> Result<(), String> {
         path_errors(&atlas.midthickness, &targets, limit)
     };
     let before = errors(warped.vertices(), 0.0);
+    let (o50, o95, _) = quantiles(errors(oriented.vertices(), 0.0).iter().map(|e| e.0).collect());
     let after = errors(reg.vertices(), 60.0);
     let (b50, b95, _) = quantiles(before.iter().map(|e| e.0).collect());
     let (e50, e95, emax) = quantiles(after.iter().map(|e| e.0).collect());
     let (g50, g95, _) = quantiles(after.iter().map(|e| e.1).collect());
     let unreached = after.iter().filter(|e| !e.1.is_finite()).count();
     println!(
-        "vérité synthétique (atlas semaine {}, {}) : avant recalage, écart euclidien médian {b50:.2} mm (95e centile {b95:.2}) ; après, euclidien médian {e50:.2} mm (95e {e95:.2}, max {emax:.2}), chemin sur la surface médiane médian {g50:.2} mm (95e {g95:.2}, {unreached} au-delà de 60 mm)",
+        "vérité synthétique (atlas semaine {}, {}) : avant recalage, écart euclidien médian {b50:.2} mm (95e centile {b95:.2}), {o50:.2} mm après orientation (95e {o95:.2}) ; après, euclidien médian {e50:.2} mm (95e {e95:.2}, max {emax:.2}), chemin sur la surface médiane médian {g50:.2} mm (95e {g95:.2}, {unreached} au-delà de 60 mm)",
         args.atlas,
         if left { "gauche" } else { "droit" }
     );
@@ -673,7 +873,9 @@ pub fn run_synthetic(args: &SyntheticArgs) -> Result<(), String> {
         "warp_area_log_median": wcheck.area_log_median,
         "stages": stages,
         "registered": check,
+        "orientation": orientation,
         "before": { "euclid_median": b50, "euclid_p95": b95 },
+        "oriented": { "euclid_median": o50, "euclid_p95": o95 },
         "after": {
             "euclid_median": e50, "euclid_p95": e95, "euclid_max": emax,
             "path_median": g50, "path_p95": g95, "path_unreached": unreached,
@@ -692,6 +894,32 @@ pub fn run_synthetic(args: &SyntheticArgs) -> Result<(), String> {
 mod tests {
     use super::*;
     use surfoxide_core::shapes::icosphere;
+
+    #[test]
+    fn rotation_de_horn_retrouvee() {
+        let s = icosphere(3, 1.0);
+        let u = directions(&s);
+        // Rotation connue de 115° autour d'un axe quelconque.
+        let a = [0.3f64, -0.5, 0.81];
+        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let a = a.map(|x| x / l);
+        let (sn, c) = 115f64.to_radians().sin_cos();
+        let r: M3 = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let k = [[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]];
+                let id = if i == j { 1.0 } else { 0.0 };
+                c * id + sn * k[i][j] + (1.0 - c) * a[i] * a[j]
+            })
+        });
+        let d: Vec<V3> = u.iter().map(|&p| apply(&r, p)).collect();
+        let e = best_rotation(&u, &d);
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((e[i][j] - r[i][j]).abs() < 1e-9, "{e:?} contre {r:?}");
+            }
+        }
+        assert!((median_cos(&e, &u, &d) - 1.0).abs() < 1e-12);
+    }
 
     #[test]
     fn chemin_le_long_des_aretes() {
