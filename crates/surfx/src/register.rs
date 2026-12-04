@@ -382,6 +382,43 @@ fn register_sphere(
             last.display()
         ));
     }
+    // newMSM laisse parfois quelques triangles retournés sur un sujet réel (sphère d'entrée sans retournement) :
+    // chaque amas est déplié par la calotte de Tutte de `surfx sphere`, sans la descente sur l'aire, ce qui ne déplace
+    // que les sommets de quelques calottes locales.
+    let (mut points, faces) = reg.into_parts();
+    let before: Vec<V3> = points.clone();
+    let params = surfoxide_sphere::RelaxParams {
+        area_iterations: 0,
+        ..Default::default()
+    };
+    let r = surfoxide_sphere::relax(&mut points, &faces, &before, RADIUS, &params);
+    let moved: Vec<f64> = points
+        .iter()
+        .zip(&before)
+        .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
+        .filter(|&d| d > 0.0)
+        .collect();
+    let max_moved = moved.iter().cloned().fold(0.0, f64::max);
+    if r.flipped_before > 0 {
+        println!(
+            "dépliage après newMSM : {} triangles retournés → {} ({} tours), {} sommets déplacés de {:.2} mm au plus (sur la sphère de rayon 100)",
+            r.flipped_before,
+            r.flipped_after_unfold,
+            r.unfold_rounds,
+            moved.len(),
+            max_moved
+        );
+    }
+    stages.push(serde_json::json!({
+        "unfold": {
+            "flipped_newmsm": r.flipped_before,
+            "flipped_after": r.flipped_after_unfold,
+            "rounds": r.unfold_rounds,
+            "moved_vertices": moved.len(),
+            "moved_max_mm": max_moved,
+        }
+    }));
+    let reg = TriMesh::new(points, faces).map_err(|e| format!("sphère dépliée : {e:?}"))?;
     Ok((reg, serde_json::Value::Array(stages)))
 }
 
