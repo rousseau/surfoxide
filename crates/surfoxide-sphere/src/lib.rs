@@ -833,6 +833,101 @@ mod essais {
         }
     }
 
+    /// `SPHERE_ESSAI=<surface.gii>` : régions que la carte conforme tasse sous 1e-8 de leur aire relative, avec leur
+    /// étendue sur la surface (coordonnées du fichier, mm), pour les retrouver dans un visualiseur.
+    #[test]
+    #[ignore]
+    fn essai_region_tassee() {
+        let Ok(path) = std::env::var("SPHERE_ESSAI") else {
+            return;
+        };
+        let (mesh, _) = surfoxide_io::gifti::read_surface(&path).unwrap();
+        let (sphere, rep) = conformal_sphere(&mesh, &SphereParams::default()).unwrap();
+        let sa = face_areas(mesh.vertices(), mesh.faces());
+        let pa = face_areas(sphere.vertices(), mesh.faces());
+        let (ts, tp) = (sa.iter().sum::<f64>(), pa.iter().sum::<f64>());
+        let faces = mesh.faces();
+        let crowded: Vec<usize> = (0..faces.len())
+            .filter(|&k| (pa[k] / tp) / (sa[k] / ts) < 1e-8)
+            .collect();
+        let flipped = relax::flipped_faces(sphere.vertices(), faces);
+        eprintln!(
+            "{} faces, {} retournées, {} tassées sous 1e-8",
+            faces.len(),
+            flipped.len(),
+            crowded.len()
+        );
+        let mut by_vertex: std::collections::HashMap<u32, Vec<usize>> = std::collections::HashMap::new();
+        for &k in &crowded {
+            for &i in &faces[k] {
+                by_vertex.entry(i).or_default().push(k);
+            }
+        }
+        let flip_set: std::collections::HashSet<usize> = flipped.iter().copied().collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut comps: Vec<Vec<usize>> = Vec::new();
+        for &k0 in &crowded {
+            if !seen.insert(k0) {
+                continue;
+            }
+            let mut comp = vec![k0];
+            let mut i = 0;
+            while i < comp.len() {
+                let k = comp[i];
+                i += 1;
+                for &w in &faces[k] {
+                    for &k2 in &by_vertex[&w] {
+                        if seen.insert(k2) {
+                            comp.push(k2);
+                        }
+                    }
+                }
+            }
+            comps.push(comp);
+        }
+        comps.sort_by_key(|c| std::cmp::Reverse(c.len()));
+        let v = mesh.vertices();
+        for comp in comps.iter().take(6) {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            let mut c = [0.0; 3];
+            let mut nv = 0.0;
+            for &k in comp {
+                for &i in &faces[k] {
+                    let p = v[i as usize];
+                    for d in 0..3 {
+                        lo[d] = lo[d].min(p[d]);
+                        hi[d] = hi[d].max(p[d]);
+                        c[d] += p[d];
+                    }
+                    nv += 1.0;
+                }
+            }
+            let area: f64 = comp.iter().map(|&k| sa[k]).sum();
+            let minr = comp
+                .iter()
+                .map(|&k| (pa[k] / tp) / (sa[k] / ts))
+                .fold(f64::INFINITY, f64::min);
+            let nflip = comp.iter().filter(|k| flip_set.contains(k)).count();
+            eprintln!(
+                "  amas : {} faces ({} retournées), {area:.1} mm², centre ({:.1}, {:.1}, {:.1}), étendue {:.1} × {:.1} × {:.1} mm, rapport minimal {minr:.1e}",
+                comp.len(),
+                nflip,
+                c[0] / nv,
+                c[1] / nv,
+                c[2] / nv,
+                hi[0] - lo[0],
+                hi[1] - lo[1],
+                hi[2] - lo[2]
+            );
+        }
+        let in_crowded = flipped.iter().filter(|k| crowded.contains(k)).count();
+        eprintln!(
+            "retournées dans une région tassée : {in_crowded} / {} ; bilan {rep:?}",
+            flipped.len()
+        );
+    }
+
     #[test]
     #[ignore]
     fn essai_descente_seule() {
