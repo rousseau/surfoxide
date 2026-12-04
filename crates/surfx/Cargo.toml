@@ -15,6 +15,7 @@ surfoxide-remesh = { path = "../surfoxide-remesh" }
 surfoxide-repair = { path = "../surfoxide-repair" }
 surfoxide-pial = { path = "../surfoxide-pial" }
 surfoxide-metrics = { path = "../surfoxide-metrics" }
+surfoxide-sphere = { path = "../surfoxide-sphere" }
 surfoxide-learn = { path = "../surfoxide-learn" }
 surfoxide-bench = { path = "../surfoxide-bench" }
 serde = { workspace = true }
