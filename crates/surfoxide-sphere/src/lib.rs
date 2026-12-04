@@ -15,7 +15,9 @@ use surfoxide_core::TriMesh;
 use surfoxide_metrics::sparse::{conjugate_gradient, Csr};
 
 pub mod relax;
+pub mod resample;
 pub use relax::{relax, RelaxParams, RelaxReport};
+pub use resample::{pearson, resample, smooth_warp, Location, SphereLocator};
 
 type V3 = [f64; 3];
 
