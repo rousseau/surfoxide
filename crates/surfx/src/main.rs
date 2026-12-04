@@ -257,7 +257,8 @@ enum Command {
     Sphere {
         /// Surface (GIfTI, VTP, PLY, STL, FreeSurfer)
         surface: PathBuf,
-        /// Sphère écrite (GIfTI, GeometricType Spherical) ; sans elle, seul le bilan est calculé
+        /// Sphère écrite (GIfTI, GeometricType Spherical) si elle est valide (aucun triangle retourné) ; sans elle,
+        /// seul le bilan est calculé
         #[arg(long, short)]
         out: Option<PathBuf>,
         /// Mesurer aussi une sphère existante de même triangulation (par exemple celle de l'atlas dHCP)
@@ -481,7 +482,9 @@ fn run_sphere(
         report.angle_mean_deg,
         report.iterations
     );
-    let mut value = serde_json::json!({ "surface": surface.display().to_string(), "sphere": sphere_json(&report), "seconds": secs });
+    // Sphère valide : aucun triangle retourné. Une sphère retournée fausserait le recalage : elle n'est pas écrite.
+    let valid = report.flipped == 0;
+    let mut value = serde_json::json!({ "surface": surface.display().to_string(), "valid": valid, "sphere": sphere_json(&report), "seconds": secs });
     if let Some(x) = &relax {
         value["relax"] = serde_json::json!({
             "flipped_before": x.flipped_before,
@@ -509,7 +512,14 @@ fn run_sphere(
         );
         value["reference"] = sphere_json(&r);
     }
-    if let Some(path) = out {
+    if let (Some(path), false) = (out, valid) {
+        println!(
+            "sphère non valide ({} triangles retournés) : {} non écrite",
+            report.flipped,
+            path.display()
+        );
+    }
+    if let (Some(path), true) = (out, valid) {
         let mut m = meta;
         m.geometric_type = Some("Spherical".into());
         m.other.insert(
