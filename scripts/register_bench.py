@@ -57,8 +57,8 @@ def one(job, a):
         cmd = [SURFX, "register", "--surface", folder / f"{stem}_white.surf.gii", "--sphere", sphere,
                "--sulc", folder / f"{stem}_sulc.shape.gii", "--curv", folder / f"{stem}_curv.shape.gii",
                "--atlas", week, "--threads", a.threads, "--out", out / stem]
-        if not a.with_curv:
-            cmd.append("--sulc-only")
+        if a.with_curv:
+            cmd.append("--with-curv")
         code, log = run(cmd)
         if code != 0 or not rjson.exists():
             row["error"] = "register: " + log

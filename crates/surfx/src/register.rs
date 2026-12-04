@@ -1,8 +1,8 @@
 //! `surfx register` : recalage de la sphère d'un sujet sur celle de l'atlas fœtal dHCP de la semaine la plus proche,
 //! par newMSM (plan d'intégration, I3) ; `surfx register-synthetic` : le même recalage sur une vérité synthétique.
 //!
-//! newMSM (FSL, `fsl-newmsm`) est lancé en deux étapes : la profondeur sulcale d'abord (une étape affine puis trois
-//! discrètes), puis la courbure, initialisée par la première (`--trans`), à une grille plus fine. Les deux réglages
+//! newMSM (FSL, `fsl-newmsm`) recale la profondeur sulcale (une étape affine puis trois discrètes) ; avec `--with-curv`,
+//! une seconde étape sur la courbure suit, initialisée par la première (`--trans`), à une grille plus fine. Les réglages
 //! sont écrits ici ([`CONF_SULC`], [`CONF_CURV`]) : le paquet de newMSM n'en livre aucun et la configuration dHCP du
 //! recalage de l'atlas n'est pas publiée avec lui ; ils reprennent l'exemple de la documentation de newMSM
 //! (régularisation « strain », `--regoption=3`) et se remplacent par `--conf-sulc` et `--conf-curv`. Les données sont
@@ -94,9 +94,10 @@ pub struct NewMsmArgs {
     /// Réglage de newMSM pour l'étape sur la courbure, à la place de celui de surfx
     #[arg(long)]
     pub conf_curv: Option<PathBuf>,
-    /// Profondeur sulcale seule (pas d'étape sur la courbure)
+    /// Ajouter l'étape sur la courbure après la profondeur sulcale (par défaut, profondeur sulcale seule : sur un
+    /// sujet de 28 SA, la courbure n'améliorait pas la corrélation du sulc et prenait 5,6 fois plus de temps)
     #[arg(long)]
-    pub sulc_only: bool,
+    pub with_curv: bool,
     /// Garder le dossier de travail de newMSM (fichiers d'entrée, journaux, sorties brutes)
     #[arg(long)]
     pub keep: bool,
@@ -358,7 +359,7 @@ fn register_sphere(
     println!("newMSM, profondeur sulcale : {t1:.1} s");
     let mut stages = vec![serde_json::json!({ "data": "sulc", "conf": conf_name, "seconds": t1 })];
     let mut last = s1;
-    if let (Some(curv), false) = (curv, args.sulc_only) {
+    if let (Some(curv), true) = (curv, args.with_curv) {
         write_field(&w("in.curv.func.gii"), "curv", standardize(curv), left)?;
         write_field(&w("ref.curv.func.gii"), "curvature", standardize(&atlas.curv), left)?;
         let (conf, conf_name) = read_conf(&args.conf_curv, CONF_CURV)?;
