@@ -308,6 +308,10 @@ pub fn conformal_sphere(mesh: &TriMesh, params: &SphereParams) -> Result<(TriMes
     conformal_sphere_at(mesh, params, face)
 }
 
+/// Au plus ce nombre de retournés dans la carte conforme : les calottes de Tutte s'en chargent, sans nouveau
+/// perçage ni repli (chacun coûte une carte complète).
+const FEW_FLIPS: usize = 100;
+
 /// Point de perçage par défaut : face d'aire la plus proche de la moyenne (triangle bien formé).
 fn default_face(areas: &[f64]) -> usize {
     let mean_area = areas.iter().sum::<f64>() / areas.len().max(1) as f64;
@@ -457,11 +461,11 @@ pub fn relaxed_sphere(
     let (mut sphere, mut conformal) = conformal_sphere_at(mesh, params, face)?;
     let conformal_flipped = conformal.flipped;
     let mut fallback = false;
-    // Carte conforme avec retournements : nouveaux perçages dans le plus grand amas retourné (au plus trois), puis
+    // Carte conforme avec plus de FEW_FLIPS retournements : nouveaux perçages dans le plus grand amas retourné (au plus trois), puis
     // plongement de Floater à poids positifs ; chaque essai n'est gardé que s'il a moins de retournés.
     let mut punctures = 1;
     let mut tried = vec![face];
-    while conformal.flipped > 0 && punctures < 4 {
+    while conformal.flipped > FEW_FLIPS && punctures < 4 {
         let flipped = relax::flipped_faces(sphere.vertices(), sphere.faces());
         let Some(next) = crowded_face(mesh, &flipped) else {
             break;
@@ -479,7 +483,7 @@ pub fn relaxed_sphere(
             }
         }
     }
-    if conformal.flipped > 0 {
+    if conformal.flipped > FEW_FLIPS {
         if let Ok((s, r)) = floater_sphere_at(mesh, params, face) {
             if r.flipped < conformal.flipped {
                 sphere = s;
