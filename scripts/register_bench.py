@@ -76,6 +76,9 @@ def one(job, a):
         "flipped_newmsm": unfold.get("flipped_newmsm", 0),
         "flipped": r["registered"]["flipped"],
         "unfold_moved_max_mm": unfold.get("moved_max_mm", 0.0),
+        "unfold_moved_median_mm": unfold.get("moved_median_mm", 0.0),
+        "unfold_moved_vertices": unfold.get("moved_vertices", 0),
+        "flipped_after_local": unfold.get("flipped_after_local"),
         "area_log_median": r["registered"]["area_log_median"],
         "seconds": r["seconds"],
     })
@@ -106,6 +109,8 @@ def summary(rows):
         "flipped_newmsm_total": sum(r["flipped_newmsm"] for r in ok),
         "hemispheres_flipped_final": sum(1 for r in ok if r["flipped"] > 0),
         "unfold_moved_max_mm": max(r["unfold_moved_max_mm"] for r in ok),
+        "unfold_moved_max_mm_median": med("unfold_moved_max_mm"),
+        "unfold_moved_vertices_median": med("unfold_moved_vertices"),
         "area_log_median": med("area_log_median"),
         "seconds_median": med("seconds"),
         "seconds_max": max(r["seconds"] for r in ok),
@@ -121,7 +126,9 @@ def main():
     ap.add_argument("--threads", type=int, default=4, help="fils de newMSM par hémisphère")
     ap.add_argument("--with-curv", action="store_true", help="étape de courbure après la profondeur sulcale")
     ap.add_argument("--limit", type=int, default=0, help="au plus N hémisphères par table (essai)")
+    ap.add_argument("--only", type=Path, help="fichier de noms d'hémisphères (un par ligne) : banc restreint à eux")
     a = ap.parse_args()
+    only = set(a.only.read_text().split()) if a.only else None
     a.out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("OXIDE_DHCP_ATLAS", str(ATLAS))
     with open(SUBJECTS) as f:
@@ -133,6 +140,8 @@ def main():
             stem = rep.name[: -len("_report.json")]
             sub, ses = stem.split("_")[:2]
             ga, fold = split.get((sub, ses), (None, "?"))
+            if only is not None and stem not in only:
+                continue
             if fold in ("fold_4", "?") or ga is None or not json.loads(rep.read_text()).get("valid"):
                 continue
             jobs.append((labels, stem, ga, rep.parent))

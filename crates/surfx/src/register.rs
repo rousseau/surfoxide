@@ -384,10 +384,11 @@ fn register_sphere(
         ));
     }
     // newMSM laisse parfois quelques triangles retournés sur un sujet réel (sphère d'entrée sans retournement) :
-    // chaque amas est déplié par la calotte de Tutte de `surfx sphere`, sans la descente sur l'aire, ce qui ne déplace
-    // que les sommets de quelques calottes locales.
+    // lissage laplacien local (voisinage de k anneaux des faces retournées, k croissant), puis, s'il en reste, calottes
+    // de Tutte de `surfx sphere` (sans descente sur l'aire), qui déplacent bien plus de sommets.
     let (mut points, faces) = reg.into_parts();
     let before: Vec<V3> = points.clone();
+    let local = local_unfold(&mut points, &faces);
     let params = surfoxide_sphere::RelaxParams {
         area_iterations: 0,
         ..Default::default()
@@ -400,10 +401,17 @@ fn register_sphere(
         .filter(|&d| d > 0.0)
         .collect();
     let max_moved = moved.iter().cloned().fold(0.0, f64::max);
-    if r.flipped_before > 0 {
+    let moved_median = {
+        let mut m = moved.clone();
+        m.sort_by(f64::total_cmp);
+        m.get(m.len() / 2).copied().unwrap_or(0.0)
+    };
+    if local.0 > 0 {
         println!(
-            "dépliage après newMSM : {} triangles retournés → {} ({} tours), {} sommets déplacés de {:.2} mm au plus (sur la sphère de rayon 100)",
-            r.flipped_before,
+            "dépliage après newMSM : {} triangles retournés → {} par lissage local ({} anneaux) → {} par calottes ({} tours), {} sommets déplacés de {:.2} mm au plus (sur la sphère de rayon 100)",
+            local.0,
+            local.1,
+            local.2,
             r.flipped_after_unfold,
             r.unfold_rounds,
             moved.len(),
@@ -412,15 +420,99 @@ fn register_sphere(
     }
     stages.push(serde_json::json!({
         "unfold": {
-            "flipped_newmsm": r.flipped_before,
+            "flipped_newmsm": local.0,
+            "flipped_after_local": local.1,
+            "local_rings": local.2,
             "flipped_after": r.flipped_after_unfold,
             "rounds": r.unfold_rounds,
             "moved_vertices": moved.len(),
             "moved_max_mm": max_moved,
+            "moved_median_mm": moved_median,
         }
     }));
     let reg = TriMesh::new(points, faces).map_err(|e| format!("sphère dépliée : {e:?}"))?;
     Ok((reg, serde_json::Value::Array(stages)))
+}
+
+/// Faces retournées d'une sphère centrée en 0.
+fn flipped(points: &[V3], faces: &[[u32; 3]]) -> Vec<usize> {
+    faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            let (a, b, c) = (points[f[0] as usize], points[f[1] as usize], points[f[2] as usize]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            n[0] * (a[0] + b[0] + c[0]) + n[1] * (a[1] + b[1] + c[1]) + n[2] * (a[2] + b[2] + c[2]) <= 0.0
+        })
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// Dépliage local : les sommets à au plus k anneaux des faces retournées sont remplacés, en Gauss-Seidel, par la
+/// moyenne de leurs voisins ramenée sur la sphère ; k va de 1 à 6, 30 passes par k. Renvoie (retournés avant,
+/// retournés après, dernier k).
+fn local_unfold(points: &mut [V3], faces: &[[u32; 3]]) -> (usize, usize, usize) {
+    let n = points.len();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for f in faces {
+        for k in 0..3 {
+            let (a, b) = (f[k], f[(k + 1) % 3]);
+            nb[a as usize].push(b);
+            nb[b as usize].push(a);
+        }
+    }
+    for v in nb.iter_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let start = flipped(points, faces).len();
+    let mut left = start;
+    let mut ring = 0;
+    while left > 0 && ring < 6 {
+        ring += 1;
+        for _ in 0..30 {
+            let bad = flipped(points, faces);
+            if bad.is_empty() {
+                break;
+            }
+            let mut active = vec![false; n];
+            let mut front: Vec<u32> = bad.iter().flat_map(|&k| faces[k]).collect();
+            for &v in &front {
+                active[v as usize] = true;
+            }
+            for _ in 1..ring {
+                let mut next = Vec::new();
+                for &v in &front {
+                    for &w in &nb[v as usize] {
+                        if !active[w as usize] {
+                            active[w as usize] = true;
+                            next.push(w);
+                        }
+                    }
+                }
+                front = next;
+            }
+            for v in 0..n {
+                if !active[v] || nb[v].is_empty() {
+                    continue;
+                }
+                let m = nb[v].len() as f64;
+                let c: V3 = std::array::from_fn(|k| nb[v].iter().map(|&w| points[w as usize][k]).sum::<f64>() / m);
+                let l = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+                if l > 0.0 {
+                    points[v] = c.map(|x| x * RADIUS / l);
+                }
+            }
+        }
+        left = flipped(points, faces).len();
+    }
+    (start, left, ring)
 }
 
 /// Bilan d'une sphère recalée : retournements et distorsion d'aire rapportés à la sphère d'entrée.
@@ -932,6 +1024,27 @@ pub fn run_synthetic(args: &SyntheticArgs) -> Result<(), String> {
 mod tests {
     use super::*;
     use surfoxide_core::shapes::icosphere;
+
+    #[test]
+    fn depliage_local_d_un_pli() {
+        let s = icosphere(5, RADIUS);
+        let mut p = s.vertices().to_vec();
+        // Un sommet poussé au-delà de ses voisins : quelques faces retournées.
+        let f = s.faces()[100];
+        let (a, b) = (f[0] as usize, f[1] as usize);
+        let t: V3 = std::array::from_fn(|k| p[a][k] + 1.8 * (p[b][k] - p[a][k]));
+        let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        p[a] = t.map(|x| x * RADIUS / l);
+        let before = p.clone();
+        let (start, left, _) = local_unfold(&mut p, s.faces());
+        assert!(start > 0 && left == 0, "{start} → {left}");
+        let max = p
+            .iter()
+            .zip(&before)
+            .map(|(x, y)| ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt())
+            .fold(0.0, f64::max);
+        assert!(max < 10.0, "déplacement {max}");
+    }
 
     #[test]
     fn rotation_de_horn_retrouvee() {
