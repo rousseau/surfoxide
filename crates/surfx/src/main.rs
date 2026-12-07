@@ -21,6 +21,7 @@
 //! - `sphere` : sphère conforme relaxée d'une surface de genre 0 (I2).
 //! - `register`, `register-synthetic` : recalage newMSM d'une sphère sur l'atlas fœtal dHCP, et son test à vérité
 //!   synthétique (I3).
+//! - `longitudinal` : correspondance entre deux séances d'un sujet (I4).
 //! - `phantom` : fantôme à vérité connue (étiquettes, fractions de volume partiel, T2w, champs vrais) d'un couple
 //!   blanche/piale (plan qualité, `surfoxide-bench`).
 
@@ -28,6 +29,7 @@ mod compare;
 mod dataset;
 mod describe;
 mod eval;
+mod longitudinal;
 mod phantom;
 mod profile;
 mod register;
@@ -287,6 +289,9 @@ enum Command {
     /// Recalage à vérité synthétique : l'atlas d'une semaine, sa sphère déformée par un champ lisse connu, recalé sur
     /// lui-même ; erreur sur la surface médiane (plan d'intégration, I3, critère 1)
     RegisterSynthetic(register::SyntheticArgs),
+    /// Correspondance sommet à sommet entre deux séances d'un sujet : composition à travers l'atlas fœtal dHCP puis
+    /// affinage direct par newMSM ; déplacement et expansion surfacique (plan d'intégration, I4)
+    Longitudinal(longitudinal::LongitudinalArgs),
     /// Contrôle de la segmentation par hémisphère : contact substance blanche–fond (mm²) et part du bord externe du
     /// cortex au contact du fond (tissu étiqueté fond)
     Segqc {
@@ -715,6 +720,7 @@ fn main() -> ExitCode {
         Command::Phantom(args) => phantom::run(&args),
         Command::Register(args) => register::run(&args),
         Command::RegisterSynthetic(args) => register::run_synthetic(&args),
+        Command::Longitudinal(args) => longitudinal::run(&args),
         Command::Compare(args) => compare::run(&args),
         Command::Profile(args) => profile::run(&args),
         Command::Depth {

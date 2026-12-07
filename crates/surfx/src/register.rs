@@ -75,7 +75,7 @@ pub const CONF_CURV: &str = "--simval=2,2
 ";
 
 /// Rayon des sphères de newMSM et de l'atlas dHCP.
-const RADIUS: f64 = 100.0;
+pub(crate) const RADIUS: f64 = 100.0;
 
 #[derive(clap::Args)]
 pub struct NewMsmArgs {
@@ -153,26 +153,26 @@ pub struct SyntheticArgs {
 }
 
 /// Atlas d'une semaine et d'un hémisphère.
-struct Atlas {
-    sphere: TriMesh,
-    sulc: Vec<f64>,
-    curv: Vec<f64>,
-    midthickness: TriMesh,
-    white: TriMesh,
+pub(crate) struct Atlas {
+    pub sphere: TriMesh,
+    pub sulc: Vec<f64>,
+    pub curv: Vec<f64>,
+    pub midthickness: TriMesh,
+    pub white: TriMesh,
 }
 
-fn atlas_file(dir: &Path, week: u32, left: bool, name: &str) -> PathBuf {
+pub(crate) fn atlas_file(dir: &Path, week: u32, left: bool, name: &str) -> PathBuf {
     dir.join(format!(
         "fetal.week{week}.{}.{name}",
         if left { "left" } else { "right" }
     ))
 }
 
-fn read_surface(path: &Path) -> Result<(TriMesh, SurfaceMeta), String> {
+pub(crate) fn read_surface(path: &Path) -> Result<(TriMesh, SurfaceMeta), String> {
     gifti::read_surface(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn read_field(path: &Path, n: usize) -> Result<Vec<f64>, String> {
+pub(crate) fn read_field(path: &Path, n: usize) -> Result<Vec<f64>, String> {
     let f = gifti::read_fields(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let f = f
         .into_iter()
@@ -188,7 +188,7 @@ fn read_field(path: &Path, n: usize) -> Result<Vec<f64>, String> {
     Ok(f.values)
 }
 
-fn load_atlas(dir: &Path, week: u32, left: bool) -> Result<Atlas, String> {
+pub(crate) fn load_atlas(dir: &Path, week: u32, left: bool) -> Result<Atlas, String> {
     let (sphere, _) = read_surface(&atlas_file(dir, week, left, "sphere.surf.gii"))?;
     let n = sphere.n_vertices();
     let sulc = read_field(&atlas_file(dir, week, left, "sulc.shape.gii"), n)?;
@@ -214,7 +214,7 @@ fn load_atlas(dir: &Path, week: u32, left: bool) -> Result<Atlas, String> {
     })
 }
 
-fn parse_hemi(s: &str) -> Result<bool, String> {
+pub(crate) fn parse_hemi(s: &str) -> Result<bool, String> {
     match s {
         "L" | "l" | "left" => Ok(true),
         "R" | "r" | "right" => Ok(false),
@@ -223,7 +223,7 @@ fn parse_hemi(s: &str) -> Result<bool, String> {
 }
 
 /// Sommets ramenés sur la sphère de rayon 100 centrée en 0.
-fn on_sphere(mesh: &TriMesh) -> TriMesh {
+pub(crate) fn on_sphere(mesh: &TriMesh) -> TriMesh {
     let v = mesh
         .vertices()
         .iter()
@@ -236,20 +236,20 @@ fn on_sphere(mesh: &TriMesh) -> TriMesh {
 }
 
 /// Champ centré réduit.
-fn standardize(v: &[f64]) -> Vec<f64> {
+pub(crate) fn standardize(v: &[f64]) -> Vec<f64> {
     let n = v.len() as f64;
     let m = v.iter().sum::<f64>() / n;
     let s = (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / n).sqrt();
     v.iter().map(|x| if s > 0.0 { (x - m) / s } else { 0.0 }).collect()
 }
 
-fn sphere_meta(left: bool) -> SurfaceMeta {
+pub(crate) fn sphere_meta(left: bool) -> SurfaceMeta {
     let mut m = SurfaceMeta::hemisphere(left, "GrayWhite");
     m.geometric_type = Some("Spherical".into());
     m
 }
 
-fn write_field(path: &Path, name: &str, values: Vec<f64>, left: bool) -> Result<(), String> {
+pub(crate) fn write_field(path: &Path, name: &str, values: Vec<f64>, left: bool) -> Result<(), String> {
     gifti::write_fields(
         path,
         &[VertexField {
@@ -263,7 +263,7 @@ fn write_field(path: &Path, name: &str, values: Vec<f64>, left: bool) -> Result<
 
 /// Une étape de newMSM ; renvoie la sphère recalée et la durée.
 #[allow(clippy::too_many_arguments)]
-fn newmsm_stage(
+pub(crate) fn newmsm_stage(
     args: &NewMsmArgs,
     work: &Path,
     name: &str,
@@ -383,6 +383,13 @@ fn register_sphere(
             last.display()
         ));
     }
+    let (reg, unfold) = unfold_sphere(reg)?;
+    stages.push(unfold);
+    Ok((reg, serde_json::Value::Array(stages)))
+}
+
+/// Dépliage d'une sphère sortie de newMSM (voir `local_unfold`), avec son bilan.
+pub(crate) fn unfold_sphere(reg: TriMesh) -> Result<(TriMesh, serde_json::Value), String> {
     // newMSM laisse parfois quelques triangles retournés sur un sujet réel (sphère d'entrée sans retournement) :
     // lissage laplacien local (voisinage de k anneaux des faces retournées, k croissant), puis, s'il en reste, calottes
     // de Tutte de `surfx sphere` (sans descente sur l'aire), qui déplacent bien plus de sommets.
@@ -418,7 +425,7 @@ fn register_sphere(
             max_moved
         );
     }
-    stages.push(serde_json::json!({
+    let value = serde_json::json!({
         "unfold": {
             "flipped_newmsm": local.0,
             "flipped_after_local": local.1,
@@ -429,13 +436,13 @@ fn register_sphere(
             "moved_max_mm": max_moved,
             "moved_median_mm": moved_median,
         }
-    }));
+    });
     let reg = TriMesh::new(points, faces).map_err(|e| format!("sphère dépliée : {e:?}"))?;
-    Ok((reg, serde_json::Value::Array(stages)))
+    Ok((reg, value))
 }
 
 /// Faces retournées d'une sphère centrée en 0.
-fn flipped(points: &[V3], faces: &[[u32; 3]]) -> Vec<usize> {
+pub(crate) fn flipped(points: &[V3], faces: &[[u32; 3]]) -> Vec<usize> {
     faces
         .iter()
         .enumerate()
@@ -530,12 +537,12 @@ fn sphere_check(input: &TriMesh, reg: &TriMesh) -> Result<serde_json::Value, Str
     }))
 }
 
-fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
+pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn with_suffix(prefix: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(prefix: &Path, suffix: &str) -> PathBuf {
     let mut s = prefix.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
@@ -571,7 +578,7 @@ fn correlation(loc: &SphereLocator, at: &[surfoxide_sphere::Location], atlas: &[
     pearson(subject, &a)
 }
 
-type M3 = [[f64; 3]; 3];
+pub(crate) type M3 = [[f64; 3]; 3];
 
 /// Directions unitaires des sommets vus du centre de gravité des sommets.
 fn directions(mesh: &TriMesh) -> Vec<V3> {
@@ -587,7 +594,7 @@ fn directions(mesh: &TriMesh) -> Vec<V3> {
         .collect()
 }
 
-fn apply(r: &M3, p: V3) -> V3 {
+pub(crate) fn apply(r: &M3, p: V3) -> V3 {
     std::array::from_fn(|i| r[i][0] * p[0] + r[i][1] * p[1] + r[i][2] * p[2])
 }
 
@@ -602,7 +609,7 @@ fn product(a: &M3, b: &M3) -> M3 {
 /// Rotation R qui minimise Σ |R uᵢ − dᵢ|² (méthode des quaternions de Horn ; vecteur propre de la plus grande valeur
 /// propre de la matrice 4 × 4, par la méthode de Jacobi).
 #[allow(clippy::needless_range_loop)]
-fn best_rotation(u: &[V3], d: &[V3]) -> M3 {
+pub(crate) fn best_rotation(u: &[V3], d: &[V3]) -> M3 {
     let mut s = [[0.0; 3]; 3];
     for (a, b) in u.iter().zip(d) {
         for i in 0..3 {
@@ -695,7 +702,7 @@ fn median_cos(r: &M3, u: &[V3], d: &[V3]) -> f64 {
     c[c.len() / 2]
 }
 
-const IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+pub(crate) const IDENTITY: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// Oriente la sphère d'un sujet comme celle de l'atlas : la paramétrisation sphérique n'est définie qu'à une rotation
 /// près (perçage, équilibrage), alors que newMSM, comme l'atlas, suppose les directions de la sphère proches de celles
@@ -925,7 +932,7 @@ impl Ord for OrdF {
     }
 }
 
-fn quantiles(mut v: Vec<f64>) -> (f64, f64, f64) {
+pub(crate) fn quantiles(mut v: Vec<f64>) -> (f64, f64, f64) {
     v.sort_by(f64::total_cmp);
     let q = |p: f64| v[((v.len() - 1) as f64 * p).round() as usize];
     (q(0.5), q(0.95), q(1.0))
