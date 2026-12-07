@@ -126,7 +126,7 @@ def main():
     ap.add_argument("--threads", type=int, default=4, help="fils de newMSM par hémisphère")
     ap.add_argument("--with-curv", action="store_true", help="étape de courbure après la profondeur sulcale")
     ap.add_argument("--limit", type=int, default=0, help="au plus N hémisphères par table (essai)")
-    ap.add_argument("--only", type=Path, help="fichier de noms d'hémisphères (un par ligne) : banc restreint à eux")
+    ap.add_argument("--only", type=Path, help="fichier de noms d'hémisphères (un par ligne, « table/nom » pour une seule table) : banc restreint à eux")
     a = ap.parse_args()
     only = set(a.only.read_text().split()) if a.only else None
     a.out.mkdir(parents=True, exist_ok=True)
@@ -140,7 +140,7 @@ def main():
             stem = rep.name[: -len("_report.json")]
             sub, ses = stem.split("_")[:2]
             ga, fold = split.get((sub, ses), (None, "?"))
-            if only is not None and stem not in only:
+            if only is not None and stem not in only and f"{labels}/{stem}" not in only:
                 continue
             if fold in ("fold_4", "?") or ga is None or not json.loads(rep.read_text()).get("valid"):
                 continue
