@@ -281,8 +281,8 @@ enum Command {
         #[arg(long, default_value_t = surfoxide_sphere::RelaxParams::default().area_iterations)]
         relax_iterations: usize,
     },
-    /// Recalage de la sphère d'un sujet sur celle de l'atlas fœtal dHCP d'une semaine, par newMSM (profondeur sulcale
-    /// puis courbure) : sphère recalée, champs de l'atlas sur le sujet et du sujet sur l'atlas (plan d'intégration, I3)
+    /// Recalage de la sphère d'un sujet sur celle de l'atlas fœtal dHCP d'une semaine, par newMSM (profondeur sulcale,
+    /// et courbure avec --with-curv) : sphère recalée, champs de l'atlas sur le sujet et du sujet sur l'atlas (plan d'intégration, I3)
     Register(register::RegisterArgs),
     /// Recalage à vérité synthétique : l'atlas d'une semaine, sa sphère déformée par un champ lisse connu, recalé sur
     /// lui-même ; erreur sur la surface médiane (plan d'intégration, I3, critère 1)
