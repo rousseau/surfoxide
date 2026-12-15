@@ -18,6 +18,9 @@
 //! - `depth` : courbure moyenne et profondeur sulcale DPF* (invariante d'échelle) d'une surface.
 //! - `compare` : couple blanche/piale estimé contre sa vérité (distances, épaisseur, courbure, D*, aire, IG).
 //! - `profile` : position du bord T2w le long des normales d'une surface (décalage signé, netteté).
+//! - `sphere` : sphère conforme relaxée d'une surface de genre 0 (I2).
+//! - `register`, `register-synthetic` : recalage newMSM d'une sphère sur l'atlas fœtal dHCP, et son test à vérité
+//!   synthétique (I3).
 //! - `phantom` : fantôme à vérité connue (étiquettes, fractions de volume partiel, T2w, champs vrais) d'un couple
 //!   blanche/piale (plan qualité, `surfoxide-bench`).
 
@@ -27,6 +30,7 @@ mod describe;
 mod eval;
 mod phantom;
 mod profile;
+mod register;
 mod white;
 
 use std::path::PathBuf;
@@ -277,6 +281,12 @@ enum Command {
         #[arg(long, default_value_t = surfoxide_sphere::RelaxParams::default().area_iterations)]
         relax_iterations: usize,
     },
+    /// Recalage de la sphère d'un sujet sur celle de l'atlas fœtal dHCP d'une semaine, par newMSM (profondeur sulcale,
+    /// et courbure avec --with-curv) : sphère recalée, champs de l'atlas sur le sujet et du sujet sur l'atlas (plan d'intégration, I3)
+    Register(register::RegisterArgs),
+    /// Recalage à vérité synthétique : l'atlas d'une semaine, sa sphère déformée par un champ lisse connu, recalé sur
+    /// lui-même ; erreur sur la surface médiane (plan d'intégration, I3, critère 1)
+    RegisterSynthetic(register::SyntheticArgs),
     /// Contrôle de la segmentation par hémisphère : contact substance blanche–fond (mm²) et part du bord externe du
     /// cortex au contact du fond (tissu étiqueté fond)
     Segqc {
@@ -703,6 +713,8 @@ fn main() -> ExitCode {
             out,
         } => dataset::run(&seg, &labels, hemi, &white, &pial, &out),
         Command::Phantom(args) => phantom::run(&args),
+        Command::Register(args) => register::run(&args),
+        Command::RegisterSynthetic(args) => register::run_synthetic(&args),
         Command::Compare(args) => compare::run(&args),
         Command::Profile(args) => profile::run(&args),
         Command::Depth {
