@@ -36,17 +36,31 @@ impl RemeshParams {
     }
 }
 
+/// Passes de coupure au plus (garde-fou : la plus longue arête est coupée à chaque passe, la suite converge bien avant).
+const MAX_SPLIT_PASSES: usize = 64;
+
+/// Coupe les arêtes plus longues que `high`, de la plus longue à la plus courte. Une coupure réécrit en place la face de
+/// l'arête coupée et celle d'en face : une demi-arête relevée en début de passe peut alors désigner une autre arête, ou
+/// l'arête relevée être passée dans une face nouvelle ; elle est sautée et reprise à la passe suivante. Dans l'ordre des
+/// identifiants, sans ce contrôle, une arête longue pouvait être déplacée de face à chaque passe par la coupure d'une
+/// voisine plus courte, qui recrée à côté d'elle une arête presque aussi longue : la boucle ne finissait jamais (piales
+/// de l'atlas ONPRC).
 fn split_long_edges(m: &mut HalfEdgeMesh, high: f64) {
-    loop {
-        let mut changed = false;
-        for h in m.edges() {
-            if m.face_alive[(h / 3) as usize] && m.edge_length(h) > high {
-                m.split(h);
-                changed = true;
-            }
+    for _ in 0..MAX_SPLIT_PASSES {
+        let mut long: Vec<(f64, u32, u32, u32)> = m
+            .edges()
+            .into_iter()
+            .map(|h| (m.edge_length(h), h, m.from(h), m.to(h)))
+            .filter(|&(l, ..)| l > high)
+            .collect();
+        if long.is_empty() {
+            return;
         }
-        if !changed {
-            break;
+        long.sort_by(|x, y| y.0.total_cmp(&x.0));
+        for (_, h, a, b) in long {
+            if m.face_alive[(h / 3) as usize] && m.from(h) == a && m.to(h) == b && m.edge_length(h) > high {
+                m.split(h);
+            }
         }
     }
 }
@@ -600,6 +614,28 @@ mod tests {
         let mean = l.iter().sum::<f64>() / l.len() as f64;
         let in_band = l.iter().filter(|&&x| x > 0.5 * mean && x < 1.5 * mean).count();
         (mean, in_band as f64 / l.len() as f64)
+    }
+
+    /// Régression : sur un ellipsoïde très allongé (arêtes de longueurs très inégales), la coupure dans l'ordre des
+    /// identifiants ne finissait jamais (une arête longue changeait de face à chaque passe) ; elle doit finir, garder la
+    /// topologie et ne laisser aucune arête au-delà de 4/3 de la cible.
+    #[test]
+    fn ellipsoide_allonge_termine() {
+        let s = icosphere(2, 1.0);
+        let (v, f) = s.into_parts();
+        let v = v.into_iter().map(|p| [6.0 * p[0], 2.0 * p[1], p[2]]).collect();
+        let s = TriMesh::new(v, f).unwrap();
+        let mut m = HalfEdgeMesh::from_mesh(&s).unwrap();
+        split_long_edges(&mut m, 4.0 / 3.0 * 0.2);
+        let t = m.to_mesh();
+        let tv = t.vertices();
+        let lmax = edges(&t)
+            .iter()
+            .map(|&[a, b]| vec3::dist(tv[a as usize], tv[b as usize]))
+            .fold(0.0, f64::max);
+        assert!(lmax <= 4.0 / 3.0 * 0.2, "arête la plus longue {lmax}");
+        let r = remesh(&s, &RemeshParams::new(0.2)).unwrap();
+        assert!(topology_report(&r).is_sphere_like());
     }
 
     #[test]
