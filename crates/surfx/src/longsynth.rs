@@ -31,6 +31,9 @@ pub struct SyntheticArgs {
     /// Profondeur sulcale de la séance k
     #[arg(long)]
     pub sulc: PathBuf,
+    /// Sphère propre de la séance k (`surfx sphere`) : ajoute la variante d'affinage direct (`--direct`)
+    #[arg(long)]
+    pub sphere: Option<PathBuf>,
     /// Semaine de l'atlas du recalage de la séance k
     #[arg(long, value_parser = clap::value_parser!(u32).range(21..=36))]
     pub week: u32,
@@ -220,7 +223,11 @@ pub fn run(args: &SyntheticArgs) -> Result<(), String> {
         "vertices_from": white.n_vertices(),
         "vertices_to": next.n_vertices(),
     });
-    for (key, no_refine) in [("composed", true), ("refined", false)] {
+    let mut variants = vec![("composed", true, false), ("refined", false, false)];
+    if args.sphere.is_some() {
+        variants.push(("direct", false, true));
+    }
+    for (key, no_refine, direct) in variants {
         let largs = LongitudinalArgs {
             from_surface: args.surface.clone(),
             from_reg: args.reg.clone(),
@@ -232,6 +239,9 @@ pub fn run(args: &SyntheticArgs) -> Result<(), String> {
             to_week: week_to,
             hemi: hemi.into(),
             no_refine,
+            direct,
+            from_sphere: args.sphere.clone(),
+            to_sphere: Some(p_sphere.clone()),
             conf_refine: None,
             identity_truth: false,
             out: with_suffix(&args.out, &format!("_{key}")),
@@ -246,12 +256,16 @@ pub fn run(args: &SyntheticArgs) -> Result<(), String> {
                 continue;
             }
         };
+        let p = with_suffix(&args.out, &format!("_{key}_desc-corresp_white.surf.gii"));
+        gifti::write_surface(&p, &corresp, &meta).map_err(|e| format!("{}: {e}", p.display()))?;
         let err: Vec<f64> = corresp
             .vertices()
             .iter()
             .zip(&truth)
             .map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt())
             .collect();
+        let p_err = with_suffix(&args.out, &format!("_{key}_desc-erreur.shape.gii"));
+        gifti::write_fields(&p_err, &[VertexField::new("erreur", err.clone())], &meta).map_err(|e| e.to_string())?;
         let (m, p, x) = quantiles(err);
         println!("{key} : erreur par rapport à la vérité médiane {m:.2} mm (95e centile {p:.2}, max {x:.2})");
         report["truth_error"] = serde_json::json!({

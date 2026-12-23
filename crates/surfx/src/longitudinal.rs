@@ -27,7 +27,7 @@ use surfoxide_io::gifti::{self, SurfaceMeta};
 use surfoxide_sphere::SphereLocator;
 
 use crate::register::{
-    apply, best_rotation, flipped, load_atlas, newmsm_stage, on_sphere, parse_hemi, quantiles, read_field,
+    apply, best_rotation, directions, flipped, load_atlas, newmsm_stage, on_sphere, parse_hemi, quantiles, read_field,
     read_surface, sphere_meta, standardize, unfold_sphere, with_suffix, write_field, write_json, NewMsmArgs, M3,
 };
 
@@ -86,6 +86,17 @@ pub struct LongitudinalArgs {
     /// Composition à travers l'atlas seule, sans affinage direct par newMSM
     #[arg(long)]
     pub no_refine: bool,
+    /// Affinage direct depuis les sphères propres des séances (`surfx sphere`, `--from-sphere`, `--to-sphere`),
+    /// orientées par leurs blanches : la composition à travers l'atlas ne sert qu'à fixer la rotation globale, ses
+    /// erreurs locales (recalages sur l'atlas) ne sont pas reprises
+    #[arg(long, requires_all = ["from_sphere", "to_sphere"])]
+    pub direct: bool,
+    /// Sphère propre de la séance k (`surfx sphere`), pour `--direct`
+    #[arg(long)]
+    pub from_sphere: Option<PathBuf>,
+    /// Sphère propre de la séance k+1, pour `--direct`
+    #[arg(long)]
+    pub to_sphere: Option<PathBuf>,
     /// Réglage de newMSM de l'affinage, à la place de celui de surfx
     #[arg(long)]
     pub conf_refine: Option<PathBuf>,
@@ -173,8 +184,53 @@ pub fn correspond(args: &LongitudinalArgs) -> Result<(TriMesh, serde_json::Value
         "composed_flipped": composed_flipped,
     });
 
-    // 2. Affinage direct.
+    // 2. Affinage direct. `space` : sphère de la séance k+1 dans laquelle `sphere` est exprimée.
+    let mut space = on_sphere(&to_reg);
     let mut sphere = composed;
+    if args.direct {
+        let (fs, ts) = (args.from_sphere.as_ref().unwrap(), args.to_sphere.as_ref().unwrap());
+        let (from_own, _) = read_surface(fs)?;
+        let (to_own, _) = read_surface(ts)?;
+        if from_own.faces() != from_surface.faces() || to_own.faces() != to_surface.faces() {
+            return Err("--direct : chaque sphère propre doit avoir la triangulation de sa blanche".into());
+        }
+        let self_oriented = |sph: &TriMesh, surf: &TriMesh| {
+            let r = best_rotation(&directions(sph), &directions(surf));
+            on_sphere(
+                &TriMesh::new(
+                    sph.vertices().iter().map(|&p| apply(&r, p)).collect(),
+                    sph.faces().to_vec(),
+                )
+                .unwrap(),
+            )
+        };
+        let uk = self_oriented(&from_own, &from_surface);
+        let u1 = self_oriented(&to_own, &to_surface);
+        // Rotation globale : celle qui amène au mieux uk sur l'image de la composition dans u1.
+        let to_loc = SphereLocator::new(&space);
+        let target: Vec<V3> = to_loc
+            .locate_all(sphere.vertices())
+            .iter()
+            .map(|l| to_loc.point_on(l, u1.vertices()))
+            .collect();
+        let r = best_rotation(
+            &directions(&uk),
+            &directions(&on_sphere(&TriMesh::new(target, uk.faces().to_vec()).unwrap())),
+        );
+        sphere = on_sphere(
+            &TriMesh::new(
+                uk.vertices().iter().map(|&p| apply(&r, p)).collect(),
+                uk.faces().to_vec(),
+            )
+            .unwrap(),
+        );
+        value["direct_rotation_deg"] = (((r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees())
+        .into();
+        space = u1;
+    }
     if !args.no_refine {
         let work = with_suffix(&args.out, "_newmsm");
         std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
@@ -183,10 +239,7 @@ pub fn correspond(args: &LongitudinalArgs) -> Result<(TriMesh, serde_json::Value
         let (start, start_unfold) = unfold_sphere(sphere)?;
         sphere = start;
         value["composed_unfold"] = start_unfold;
-        for (name, m) in [
-            ("in.sphere.surf.gii", &sphere),
-            ("ref.sphere.surf.gii", &on_sphere(&to_reg)),
-        ] {
+        for (name, m) in [("in.sphere.surf.gii", &sphere), ("ref.sphere.surf.gii", &space)] {
             gifti::write_surface(w(name), m, &sphere_meta(left)).map_err(|e| format!("{}: {e}", w(name).display()))?;
         }
         let sulc_from = read_field(&args.from_sulc, from_surface.n_vertices())?;
@@ -221,8 +274,7 @@ pub fn correspond(args: &LongitudinalArgs) -> Result<(TriMesh, serde_json::Value
 
     // 3. Report sur la blanche de la séance k+1.
     let flips = flipped(sphere.vertices(), sphere.faces()).len();
-    let to_sphere = on_sphere(&to_reg);
-    let to_loc = SphereLocator::new(&to_sphere);
+    let to_loc = SphereLocator::new(&space);
     let mapped: Vec<V3> = to_loc
         .locate_all(sphere.vertices())
         .iter()

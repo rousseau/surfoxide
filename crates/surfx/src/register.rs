@@ -581,7 +581,7 @@ fn correlation(loc: &SphereLocator, at: &[surfoxide_sphere::Location], atlas: &[
 pub(crate) type M3 = [[f64; 3]; 3];
 
 /// Directions unitaires des sommets vus du centre de gravité des sommets.
-fn directions(mesh: &TriMesh) -> Vec<V3> {
+pub(crate) fn directions(mesh: &TriMesh) -> Vec<V3> {
     let v = mesh.vertices();
     let n = v.len().max(1) as f64;
     let c: V3 = std::array::from_fn(|k| v.iter().map(|p| p[k]).sum::<f64>() / n);
