@@ -77,7 +77,7 @@ pub const CONF_CURV: &str = "--simval=2,2
 /// Rayon des sphères de newMSM et de l'atlas dHCP.
 pub(crate) const RADIUS: f64 = 100.0;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub struct NewMsmArgs {
     /// Dossier de l'atlas fœtal dHCP de surfaces (fichiers fetal.weekNN.left.sphere.surf.gii…)
     #[arg(long, env = "OXIDE_DHCP_ATLAS")]

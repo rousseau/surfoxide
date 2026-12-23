@@ -87,7 +87,8 @@ def summary(rows):
     s.update({
         "flipped_pairs": sum(1 for r in ok if r["flipped"] > 0),
         "expansion_within_5pct": sum(1 for r in ok if r["expansion_gap"] <= 0.05),
-        "criterion_3": all(r["flipped"] == 0 and r["expansion_gap"] <= 0.05 for r in ok),
+        # Une paire en erreur compte comme un échec du critère.
+        "criterion_3": len(ok) == len(rows) and all(r["flipped"] == 0 and r["expansion_gap"] <= 0.05 for r in ok),
         "expansion_gap_median": med("expansion_gap"),
         "displacement_median": med("displacement_median"),
         "seconds_median": med("seconds"),
