@@ -48,6 +48,10 @@ def stem(sub, ses, hemi):
     return f"{sub}_{ses}_hemi-{hemi}"
 
 
+# Sphères propres (`surfx sphere`) de chaque paire, pour `--direct`.
+extra_spheres = {}
+
+
 def run_job(job, a):
     name, args, extra = job
     out = a.out / name
@@ -58,6 +62,8 @@ def run_job(job, a):
         cmd = [str(SURFX), "longitudinal", *[str(x) for x in args], "--threads", str(a.threads), "--out", str(out)]
         if a.no_refine:
             cmd.append("--no-refine")
+        if a.direct:
+            cmd += ["--direct", "--from-sphere", str(extra_spheres[name][0]), "--to-sphere", str(extra_spheres[name][1])]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0 or not js.exists():
             row["error"] = (p.stdout + p.stderr)[-800:]
@@ -73,6 +79,8 @@ def run_job(job, a):
         "expansion_gap": r["expansion"]["relative_gap"],
         "seconds": r["seconds"],
     })
+    if "direct_rotation_deg" in r:
+        row["direct_rotation_deg"] = r["direct_rotation_deg"]
     if "identity_error" in r:
         row.update({f"identity_{k}": v for k, v in r["identity_error"].items()})
     return row
@@ -110,6 +118,8 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--no-refine", action="store_true", help="composition à travers l'atlas seule")
     ap.add_argument("--no-atlas", action="store_true", help="pas de paires de semaines de l'atlas")
+    ap.add_argument("--direct", action="store_true",
+                    help="affinage direct depuis les sphères propres des séances (`<stem>_sphere.surf.gii` du banc d'I3)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("OXIDE_DHCP_ATLAS", str(ATLAS))
@@ -123,7 +133,9 @@ def main():
                         "--from-sulc", f(w, "sulc.shape.gii"), "--from-week", w,
                         "--to-surface", f(w + 1, "wm.surf.gii"), "--to-reg", f(w + 1, "sphere.surf.gii"),
                         "--to-sulc", f(w + 1, "sulc.shape.gii"), "--to-week", w + 1, "--hemi", h, "--identity-truth"]
-                jobs.append((f"atlas/week{w}-{w + 1}_hemi-{h}", args, {"labels": "atlas", "ga_from": w, "ga_to": w + 1}))
+                name = f"atlas/week{w}-{w + 1}_hemi-{h}"
+                extra_spheres[name] = (f(w, "sphere.surf.gii"), f(w + 1, "sphere.surf.gii"))
+                jobs.append((name, args, {"labels": "atlas", "ga_from": w, "ga_to": w + 1}))
     if a.pairs:
         with open(a.pairs) as fh:
             rows = list(csv.DictReader(fh, delimiter="\t"))
@@ -139,7 +151,9 @@ def main():
                         "--to-surface", v / f"{s1}_white.surf.gii", "--to-reg", g / f"{s1}_sphere.reg.surf.gii",
                         "--to-sulc", v / f"{s1}_sulc.shape.gii", "--to-week", week(r["ga_to"]), "--hemi", h]
                 extra = {"labels": t, "ga_from": float(r["ga_from"]), "ga_to": float(r["ga_to"])}
-                jobs.append((f"{t}/{s0}_to-{r['ses_to']}", args, extra))
+                name = f"{t}/{s0}_to-{r['ses_to']}"
+                extra_spheres[name] = (g / f"{s0}_sphere.surf.gii", g / f"{s1}_sphere.surf.gii")
+                jobs.append((name, args, extra))
     with ThreadPoolExecutor(a.jobs) as ex:
         rows = list(ex.map(lambda j: run_job(j, a), jobs))
     labels = sorted({r["labels"] for r in rows})
