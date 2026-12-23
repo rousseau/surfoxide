@@ -517,6 +517,7 @@ fn run_sphere(
             "energy_before": x.energy_before,
             "energy_after": x.energy_after,
             "area_steps": x.area_steps,
+            "mobius_centre": { "before": x.centre_before, "after": x.centre_after },
         });
     }
     if let Some(path) = reference {

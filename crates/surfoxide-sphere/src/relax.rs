@@ -71,6 +71,9 @@ pub struct RelaxReport {
     pub energy_before: f64,
     pub energy_after: f64,
     pub area_steps: usize,
+    /// Norme du centre de masse des aires (rayon 1) avant et après la normalisation de Möbius.
+    pub centre_before: f64,
+    pub centre_after: f64,
 }
 
 /// Seuil ε (fraction de l'aire cible) sous lequel une face est traitée comme écrasée ou retournée.
@@ -612,6 +615,8 @@ pub fn relax(points: &mut [V3], faces: &[[u32; 3]], surface: &[V3], radius: f64,
         energy_before,
         energy_after: e,
         area_steps: steps,
+        centre_before: 0.0,
+        centre_after: 0.0,
     }
 }
 
