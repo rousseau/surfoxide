@@ -495,15 +495,99 @@ pub fn relaxed_sphere(
         }
     }
     let (mut points, faces) = sphere.into_parts();
+    let (centre_before, centre_after) = mobius_centre(&mut points, mesh);
     let mut r = relax(&mut points, &faces, mesh.vertices(), params.radius, relax_params);
     r.conformal_flipped = conformal_flipped;
     r.fallback = fallback;
     r.punctures = punctures;
+    r.centre_before = centre_before;
+    r.centre_after = centre_after;
     let sphere = TriMesh::new(points, faces).map_err(|e| format!("sphère : {e}"))?;
     let mut report = distortion(mesh, &sphere)?;
     report.iterations = conformal.iterations;
     report.residual = conformal.residual;
     Ok((sphere, report, r))
+}
+
+/// Aires des sommets (tiers des aires des faces voisines).
+fn vertex_areas(vertices: &[V3], faces: &[[u32; 3]]) -> Vec<f64> {
+    let mut w = vec![0.0; vertices.len()];
+    for (f, a) in faces.iter().zip(face_areas(vertices, faces)) {
+        for &i in f {
+            w[i as usize] += a / 3.0;
+        }
+    }
+    w
+}
+
+/// Centre de masse de `points` (sphère de rayon quelconque centrée en 0), pondéré par `weights`, ramené au rayon 1.
+fn weighted_centre(points: &[V3], weights: &[f64]) -> V3 {
+    let wsum: f64 = weights.iter().sum();
+    let mut c = [0.0; 3];
+    for (p, w) in points.iter().zip(weights) {
+        let r = norm(*p);
+        for k in 0..3 {
+            c[k] += w * p[k] / r;
+        }
+    }
+    [c[0] / wsum, c[1] / wsum, c[2] / wsum]
+}
+
+/// Transformation de Möbius de la boule unité qui envoie `c` (|c| < 1) en 0, restreinte à la sphère unité :
+/// x ↦ (1 − |c|²)(x − c)/|x − c|² − c. Conforme, elle garde l'orientation.
+fn mobius(x: V3, c: V3) -> V3 {
+    let d = sub(x, c);
+    let k = (1.0 - dot(c, c)) / dot(d, d);
+    [k * d[0] - c[0], k * d[1] - c[1], k * d[2] - c[2]]
+}
+
+/// Normalisation de Möbius : ramène en 0 le centre de masse de la sphère pondéré par les aires des sommets de
+/// `surface` (mesure d'aire de la surface transportée sur la sphère). Une carte conforme de la sphère n'est définie
+/// qu'à une transformation de Möbius près, et l'équilibrage dans le plan dépend du point de perçage : sans cette
+/// normalisation, deux perçages, ou un simple remaillage, donnent des sphères qui diffèrent de 5 à 30° après la
+/// meilleure rotation. Le résultat ne dépend plus que de la surface, à une rotation près. Rend la norme du centre
+/// avant et après.
+pub fn mobius_centre(points: &mut [V3], surface: &TriMesh) -> (f64, f64) {
+    let weights = vertex_areas(surface.vertices(), surface.faces());
+    let radius = points.iter().map(|p| norm(*p)).sum::<f64>() / points.len().max(1) as f64;
+    let mut unit: Vec<V3> = points
+        .iter()
+        .map(|p| {
+            let r = norm(*p);
+            [p[0] / r, p[1] / r, p[2] / r]
+        })
+        .collect();
+    let mut c = weighted_centre(&unit, &weights);
+    let before = norm(c);
+    for _ in 0..100 {
+        let n = norm(c);
+        if n < 1e-9 {
+            break;
+        }
+        // Pas de Newton approché : déplacer de c ; amorti s'il ne réduit pas le décentrage.
+        let mut step = 1.0;
+        loop {
+            let cc = if n * step < 0.95 {
+                [c[0] * step, c[1] * step, c[2] * step]
+            } else {
+                let s = 0.95 / n;
+                [c[0] * s, c[1] * s, c[2] * s]
+            };
+            let moved: Vec<V3> = unit.iter().map(|&x| mobius(x, cc)).collect();
+            let c2 = weighted_centre(&moved, &weights);
+            if norm(c2) < n || step < 1e-3 {
+                unit = moved;
+                c = c2;
+                break;
+            }
+            step *= 0.5;
+        }
+    }
+    for (p, u) in points.iter_mut().zip(&unit) {
+        let r = norm(*u);
+        *p = [radius * u[0] / r, radius * u[1] / r, radius * u[2] / r];
+    }
+    (before, norm(c))
 }
 
 /// Angles des coins d'une face (radians).
@@ -615,6 +699,53 @@ mod tests {
         // Surface orientée vers l'intérieur : la sphère l'est aussi (même triangulation), sans triangle retourné au
         // sens de cette orientation, puisque le bilan suit l'orientation des faces.
         assert!(sphere.signed_volume() < 0.0 || r.flipped == 0);
+    }
+
+    /// Écart médian des produits scalaires entre paires de sommets : nul si les deux sphères ne diffèrent que
+    /// d'une rotation (la médiane écarte l'erreur de discrétisation, concentrée autour des points de perçage).
+    fn rotation_gap(a: &TriMesh, b: &TriMesh) -> f64 {
+        let (u, v) = (a.vertices(), b.vertices());
+        let n = u.len();
+        let mut gaps = Vec::new();
+        for i in (0..n).step_by(7) {
+            for j in (i + 1..n).step_by(13) {
+                let du = dot(u[i], u[j]) / (norm(u[i]) * norm(u[j]));
+                let dv = dot(v[i], v[j]) / (norm(v[i]) * norm(v[j]));
+                gaps.push((du - dv).abs());
+            }
+        }
+        gaps.sort_by(f64::total_cmp);
+        gaps[gaps.len() / 2]
+    }
+
+    #[test]
+    fn centrage_de_mobius_independant_du_percage() {
+        let s = transformed(&icosphere(4, 1.0), |p| {
+            let bump = 1.0 + 0.15 * (5.0 * p[0]).sin() * (4.0 * p[1]).cos();
+            [40.0 * p[0] * bump, 25.0 * p[1] * bump, 18.0 * p[2] * bump]
+        });
+        let params = SphereParams::default();
+        let areas = face_areas(s.vertices(), s.faces());
+        let f0 = default_face(&areas);
+        // Perçage loin du premier.
+        let c0 = s.faces()[f0].map(|i| s.vertices()[i as usize]);
+        let f1 = (0..s.n_faces())
+            .max_by(|&a, &b| {
+                let d = |f: usize| norm(sub(s.vertices()[s.faces()[f][0] as usize], c0[0]));
+                d(a).total_cmp(&d(b))
+            })
+            .unwrap();
+        let (a, _) = conformal_sphere_at(&s, &params, f0).unwrap();
+        let (b, _) = conformal_sphere_at(&s, &params, f1).unwrap();
+        let raw = rotation_gap(&a, &b);
+        let centred = |m: TriMesh| {
+            let (mut p, f) = m.into_parts();
+            let (_, after) = mobius_centre(&mut p, &s);
+            assert!(after < 1e-6, "centre {after}");
+            TriMesh::new(p, f).unwrap()
+        };
+        let gap = rotation_gap(&centred(a), &centred(b));
+        assert!(gap < 0.15 * raw && gap < 0.03, "écart {gap} (sans centrage {raw})");
     }
 
     #[test]

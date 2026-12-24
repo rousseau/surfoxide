@@ -21,6 +21,8 @@
 //! - `sphere` : sphère conforme relaxée d'une surface de genre 0 (I2).
 //! - `register`, `register-synthetic` : recalage newMSM d'une sphère sur l'atlas fœtal dHCP, et son test à vérité
 //!   synthétique (I3).
+//! - `longitudinal`, `longitudinal-synthetic` : correspondance entre deux séances d'un sujet, et sa vérité
+//!   synthétique (I4).
 //! - `phantom` : fantôme à vérité connue (étiquettes, fractions de volume partiel, T2w, champs vrais) d'un couple
 //!   blanche/piale (plan qualité, `surfoxide-bench`).
 
@@ -28,6 +30,8 @@ mod compare;
 mod dataset;
 mod describe;
 mod eval;
+mod longitudinal;
+mod longsynth;
 mod phantom;
 mod profile;
 mod register;
@@ -287,6 +291,12 @@ enum Command {
     /// Recalage à vérité synthétique : l'atlas d'une semaine, sa sphère déformée par un champ lisse connu, recalé sur
     /// lui-même ; erreur sur la surface médiane (plan d'intégration, I3, critère 1)
     RegisterSynthetic(register::SyntheticArgs),
+    /// Correspondance sommet à sommet entre deux séances d'un sujet : composition à travers l'atlas fœtal dHCP puis
+    /// affinage direct par newMSM ; déplacement et expansion surfacique (plan d'intégration, I4)
+    Longitudinal(longitudinal::LongitudinalArgs),
+    /// Vérité synthétique de la correspondance longitudinale : séance k+1 simulée par une expansion lisse connue et
+    /// remaillée, chaîne complète, erreur par rapport à l'image vraie (plan d'intégration, I4, critère 1)
+    LongitudinalSynthetic(longsynth::SyntheticArgs),
     /// Contrôle de la segmentation par hémisphère : contact substance blanche–fond (mm²) et part du bord externe du
     /// cortex au contact du fond (tissu étiqueté fond)
     Segqc {
@@ -507,6 +517,7 @@ fn run_sphere(
             "energy_before": x.energy_before,
             "energy_after": x.energy_after,
             "area_steps": x.area_steps,
+            "mobius_centre": { "before": x.centre_before, "after": x.centre_after },
         });
     }
     if let Some(path) = reference {
@@ -715,6 +726,8 @@ fn main() -> ExitCode {
         Command::Phantom(args) => phantom::run(&args),
         Command::Register(args) => register::run(&args),
         Command::RegisterSynthetic(args) => register::run_synthetic(&args),
+        Command::Longitudinal(args) => longitudinal::run(&args),
+        Command::LongitudinalSynthetic(args) => longsynth::run(&args),
         Command::Compare(args) => compare::run(&args),
         Command::Profile(args) => profile::run(&args),
         Command::Depth {
