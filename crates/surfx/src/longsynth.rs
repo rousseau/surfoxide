@@ -31,7 +31,7 @@ pub struct SyntheticArgs {
     /// Profondeur sulcale de la séance k
     #[arg(long)]
     pub sulc: PathBuf,
-    /// Sphère propre de la séance k (`surfx sphere`) : ajoute la variante d'affinage direct (`--direct`)
+    /// Sphère propre de la séance k (`surfx sphere`) : ajoute la variante d'affinage direct (défaut de `surfx longitudinal`)
     #[arg(long)]
     pub sphere: Option<PathBuf>,
     /// Semaine de l'atlas du recalage de la séance k
@@ -223,11 +223,11 @@ pub fn run(args: &SyntheticArgs) -> Result<(), String> {
         "vertices_from": white.n_vertices(),
         "vertices_to": next.n_vertices(),
     });
-    let mut variants = vec![("composed", true, false), ("refined", false, false)];
+    let mut variants = vec![("composed", true, true), ("refined", false, true)];
     if args.sphere.is_some() {
-        variants.push(("direct", false, true));
+        variants.push(("direct", false, false));
     }
-    for (key, no_refine, direct) in variants {
+    for (key, no_refine, via_atlas) in variants {
         let largs = LongitudinalArgs {
             from_surface: args.surface.clone(),
             from_reg: args.reg.clone(),
@@ -239,7 +239,7 @@ pub fn run(args: &SyntheticArgs) -> Result<(), String> {
             to_week: week_to,
             hemi: hemi.into(),
             no_refine,
-            direct,
+            via_atlas,
             from_sphere: args.sphere.clone(),
             to_sphere: Some(p_sphere.clone()),
             conf_refine: None,

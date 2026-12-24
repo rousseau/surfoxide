@@ -48,7 +48,7 @@ def stem(sub, ses, hemi):
     return f"{sub}_{ses}_hemi-{hemi}"
 
 
-# Sphères propres (`surfx sphere`) de chaque paire, pour `--direct`.
+# Sphères propres (`surfx sphere`) de chaque paire, pour l'affinage direct (défaut).
 extra_spheres = {}
 
 
@@ -62,8 +62,10 @@ def run_job(job, a):
         cmd = [str(SURFX), "longitudinal", *[str(x) for x in args], "--threads", str(a.threads), "--out", str(out)]
         if a.no_refine:
             cmd.append("--no-refine")
-        if a.direct:
-            cmd += ["--direct", "--from-sphere", str(extra_spheres[name][0]), "--to-sphere", str(extra_spheres[name][1])]
+        if a.via_atlas:
+            cmd.append("--via-atlas")
+        elif not a.no_refine:
+            cmd += ["--from-sphere", str(extra_spheres[name][0]), "--to-sphere", str(extra_spheres[name][1])]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode != 0 or not js.exists():
             row["error"] = (p.stdout + p.stderr)[-800:]
@@ -118,8 +120,9 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--no-refine", action="store_true", help="composition à travers l'atlas seule")
     ap.add_argument("--no-atlas", action="store_true", help="pas de paires de semaines de l'atlas")
-    ap.add_argument("--direct", action="store_true",
-                    help="affinage direct depuis les sphères propres des séances (`<stem>_sphere.surf.gii` du banc d'I3)")
+    ap.add_argument("--via-atlas", action="store_true",
+                    help="affinage depuis la composition par l'atlas, au lieu de l'affinage direct entre les sphères "
+                         "propres des séances (`<stem>_sphere.surf.gii` du banc d'I3, défaut)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("OXIDE_DHCP_ATLAS", str(ATLAS))

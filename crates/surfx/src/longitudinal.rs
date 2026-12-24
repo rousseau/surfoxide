@@ -1,6 +1,10 @@
 //! `surfx longitudinal` : correspondance sommet à sommet entre deux séances d'un même sujet (plan d'intégration, I4).
 //!
-//! Composition à travers l'atlas fœtal dHCP, puis affinage direct :
+//! Par défaut, affinage direct entre les sphères propres des deux séances (`surfx sphere`, `--from-sphere`,
+//! `--to-sphere`), orientées par leurs blanches : la composition à travers l'atlas (étape 1) ne fixe que la rotation
+//! globale de départ, et newMSM recale la sphère de la séance k sur celle de la séance k+1. Sur une vérité synthétique
+//! (séance simulée par une expansion connue), c'est la seule variante qui tient le critère 1 sur tous les cas essayés ;
+//! sur des paires réelles, elle fait jeu égal avec `--via-atlas` sans aucun échec. Avec `--via-atlas` :
 //! 1. chaque sommet de la séance k est placé, par sa sphère recalée (`surfx register`), dans la sphère de l'atlas de la
 //!    semaine k ; ses coordonnées barycentriques y sont reportées sur la sphère de l'atlas de la semaine k+1 (les
 //!    semaines de l'atlas partagent la même triangulation : le sommet i d'une semaine correspond au sommet i de
@@ -86,16 +90,15 @@ pub struct LongitudinalArgs {
     /// Composition à travers l'atlas seule, sans affinage direct par newMSM
     #[arg(long)]
     pub no_refine: bool,
-    /// Affinage direct depuis les sphères propres des séances (`surfx sphere`, `--from-sphere`, `--to-sphere`),
-    /// orientées par leurs blanches : la composition à travers l'atlas ne sert qu'à fixer la rotation globale, ses
-    /// erreurs locales (recalages sur l'atlas) ne sont pas reprises
-    #[arg(long, requires_all = ["from_sphere", "to_sphere"])]
-    pub direct: bool,
-    /// Sphère propre de la séance k (`surfx sphere`), pour `--direct`
+    /// Affinage depuis la composition à travers l'atlas (sphères recalées des deux séances) au lieu des sphères
+    /// propres : reprend les erreurs locales des deux recalages sur l'atlas
     #[arg(long)]
+    pub via_atlas: bool,
+    /// Sphère propre de la séance k (`surfx sphere`), pour l'affinage direct (défaut)
+    #[arg(long, required_unless_present_any = ["via_atlas", "no_refine"])]
     pub from_sphere: Option<PathBuf>,
-    /// Sphère propre de la séance k+1, pour `--direct`
-    #[arg(long)]
+    /// Sphère propre de la séance k+1, pour l'affinage direct (défaut)
+    #[arg(long, required_unless_present_any = ["via_atlas", "no_refine"])]
     pub to_sphere: Option<PathBuf>,
     /// Réglage de newMSM de l'affinage, à la place de celui de surfx
     #[arg(long)]
@@ -187,12 +190,14 @@ pub fn correspond(args: &LongitudinalArgs) -> Result<(TriMesh, serde_json::Value
     // 2. Affinage direct. `space` : sphère de la séance k+1 dans laquelle `sphere` est exprimée.
     let mut space = on_sphere(&to_reg);
     let mut sphere = composed;
-    if args.direct {
-        let (fs, ts) = (args.from_sphere.as_ref().unwrap(), args.to_sphere.as_ref().unwrap());
+    if !args.via_atlas && !args.no_refine {
+        let (Some(fs), Some(ts)) = (&args.from_sphere, &args.to_sphere) else {
+            return Err("affinage direct : --from-sphere et --to-sphere requis (ou --via-atlas)".into());
+        };
         let (from_own, _) = read_surface(fs)?;
         let (to_own, _) = read_surface(ts)?;
         if from_own.faces() != from_surface.faces() || to_own.faces() != to_surface.faces() {
-            return Err("--direct : chaque sphère propre doit avoir la triangulation de sa blanche".into());
+            return Err("affinage direct : chaque sphère propre doit avoir la triangulation de sa blanche".into());
         }
         let self_oriented = |sph: &TriMesh, surf: &TriMesh| {
             let r = best_rotation(&directions(sph), &directions(surf));
