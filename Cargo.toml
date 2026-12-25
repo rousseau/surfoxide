@@ -9,7 +9,7 @@ burn = { version = "0.22.1", default-features = false, features = ["std"] }
 nifti = "0.18"
 ndarray = "0.17"
 # GIfTI : XML, données encodées en base64, éventuellement compressées (gzip/zlib).
-quick-xml = "0.38"
+quick-xml = "0.41"
 base64 = "0.22"
 flate2 = "1"
 # Prédicats géométriques exacts (Shewchuk) pour les tests d'intersection.
