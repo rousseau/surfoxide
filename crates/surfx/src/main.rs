@@ -21,6 +21,8 @@
 //! - `sphere` : sphère conforme relaxée d'une surface de genre 0 (I2).
 //! - `register`, `register-synthetic` : recalage newMSM d'une sphère sur l'atlas fœtal dHCP, et son test à vérité
 //!   synthétique (I3).
+//! - `pits`, `pits-match` : puits sulcaux et bassins (Auzias et al. 2015, sur la DPF* de slam), et leur appariement
+//!   entre deux séances par la correspondance longitudinale (I5).
 //! - `longitudinal`, `longitudinal-synthetic` : correspondance entre deux séances d'un sujet, et sa vérité
 //!   synthétique (I4).
 //! - `phantom` : fantôme à vérité connue (étiquettes, fractions de volume partiel, T2w, champs vrais) d'un couple
@@ -33,6 +35,8 @@ mod eval;
 mod longitudinal;
 mod longsynth;
 mod phantom;
+mod pits;
+mod pitsmatch;
 mod profile;
 mod register;
 mod white;
@@ -246,6 +250,10 @@ enum Command {
     Compare(compare::CompareArgs),
     /// Position du bord T2w le long des normales d'une surface : décalage signé et netteté du bord
     Profile(profile::ProfileArgs),
+    /// Puits sulcaux et bassins sur la DPF* (Auzias et al. 2015 ; plan d'intégration, I5)
+    Pits(pits::PitsArgs),
+    /// Appariement des puits de deux séances par leur correspondance longitudinale (I5 avec I4)
+    PitsMatch(pitsmatch::PitsMatchArgs),
     /// Courbure moyenne et profondeur sulcale DPF* d'une surface fermée
     Depth {
         /// Surface (GIfTI, VTP, PLY, STL, FreeSurfer)
@@ -730,6 +738,8 @@ fn main() -> ExitCode {
         Command::LongitudinalSynthetic(args) => longsynth::run(&args),
         Command::Compare(args) => compare::run(&args),
         Command::Profile(args) => profile::run(&args),
+        Command::Pits(args) => pits::run(&args),
+        Command::PitsMatch(args) => pitsmatch::run(&args),
         Command::Depth {
             surface,
             alpha,
