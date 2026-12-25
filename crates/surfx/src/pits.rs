@@ -21,13 +21,13 @@ pub struct PitsArgs {
     /// DPF* déjà calculée (`surfx depth`, `_dpfstar.shape.gii`) ; sans elle, calculée ici avec α_ref = 500
     #[arg(long)]
     pub depth: Option<PathBuf>,
-    /// Hauteur de crête minimale d'un bassin (unités de DPF*)
+    /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de DPF*)
     #[arg(long, default_value_t = PitParams::default().ridge)]
     pub ridge: f64,
-    /// Aire minimale d'un bassin, en fraction de L²
+    /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface
     #[arg(long, default_value_t = PitParams::default().area)]
     pub area: f64,
-    /// Distance minimale entre puits le long des arêtes, en fraction de L
+    /// Distance entre puits sous laquelle deux bassins à crête basse fusionnent, en fraction de L (1 : sans condition)
     #[arg(long, default_value_t = PitParams::default().distance)]
     pub distance: f64,
     /// Préfixe des sorties
@@ -77,7 +77,7 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
             "ridge": params.ridge,
             "area_fraction": params.area,
             "distance_fraction": params.distance,
-            "area_mm2": params.area * length * length,
+            "area_mm2": params.area * mesh.area(),
             "distance_mm": params.distance * length,
         },
         "n_pits": r.pits.len(),
@@ -95,7 +95,7 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
         args.surface.display(),
         r.pits.len(),
         params.ridge,
-        params.area * length * length,
+        params.area * mesh.area(),
         params.distance * length
     );
     Ok(())
