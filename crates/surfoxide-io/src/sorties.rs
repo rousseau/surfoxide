@@ -23,7 +23,9 @@ pub struct Sortie {
     pub per_hemi: bool,
 }
 
-/// Sorties de `surfx run` : surfaces, champs par sommet, rapport de contrat par hémisphère, contrôle des maillages.
+/// Sorties de `surfx run` : surfaces, champs par sommet, rapport de contrat par hémisphère, contrôle des maillages ;
+/// avec `--sphere`, `--register`, `--pits` (plan d'intégration, I6), sphère, sphère recalée et champs de l'atlas
+/// reportés sur le sujet, puits sulcaux.
 pub const SORTIES: &[Sortie] = &[
     Sortie {
         id: "white",
@@ -78,6 +80,48 @@ pub const SORTIES: &[Sortie] = &[
         id: "report",
         nature: "metadata",
         suffix: "_hemi-{hemi}_report.json",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "sphere",
+        nature: "surface",
+        suffix: "_hemi-{hemi}_sphere.surf.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "sphere_reg",
+        nature: "surface",
+        suffix: "_hemi-{hemi}_sphere.reg.surf.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "atlas_fields",
+        nature: "field",
+        suffix: "_hemi-{hemi}_desc-atlas.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "register",
+        nature: "metadata",
+        suffix: "_hemi-{hemi}_register.json",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "pits",
+        nature: "field",
+        suffix: "_hemi-{hemi}_pits.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "pits_json",
+        nature: "metadata",
+        suffix: "_hemi-{hemi}_pits.json",
         required: false,
         per_hemi: true,
     },
