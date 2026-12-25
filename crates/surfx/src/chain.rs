@@ -32,7 +32,7 @@ pub struct ChainArgs {
     /// Fils de calcul de newMSM
     #[arg(long, default_value_t = 1)]
     pub msm_threads: usize,
-    /// Puits sulcaux et bassins de chaque blanche (Auzias et al. 2015, réglages de slam)
+    /// Puits sulcaux et bassins de chaque blanche (Auzias et al. 2015 ; réglages fœtaux, paroi médiale exclue)
     #[arg(long)]
     pub pits: bool,
 }
@@ -111,13 +111,16 @@ pub fn run(out: &Path, hemis: &[Hemisphere], args: &ChainArgs) -> Result<bool, S
         }
         if args.pits {
             let defaults = surfoxide_metrics::PitParams::default();
+            // Paroi médiale exclue : masque du cortex écrit par `surfx run`.
+            let cortex = path("cortex");
             let pa = crate::pits::PitsArgs {
                 surface: white.clone(),
                 depth: None,
                 ridge: defaults.ridge,
                 area: defaults.area,
                 distance: defaults.distance,
-                mask: None,
+                adult: false,
+                mask: cortex.exists().then_some(cortex),
                 out: prefix.clone(),
             };
             if let Err(e) = crate::pits::run(&pa) {

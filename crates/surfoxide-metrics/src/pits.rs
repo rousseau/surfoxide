@@ -19,8 +19,10 @@
 //! (à 1 ou 2 % l'une de l'autre) ; pas de filtre des courbures aberrantes (1 % des sommets) ; pas de masque de la paroi
 //! médiale. Sur l'atlas fœtal dHCP (28, 32 et 36 SA), avec la même profondeur et la même distance, les puits sont les
 //! mêmes sommets que ceux de `slam` (332 sur 332). Seuils par défaut : distance 20 mm et aire 50 mm² de l'article,
-//! ramenés à un hémisphère adulte (L ≈ 80 mm, aire ≈ 91 500 mm², moyenne de groupe citée dans `slam`) ; crête
-//! provisoire (0,0022 en DPF* de `slam`), à étalonner sur le fœtus.
+//! ramenés à un hémisphère adulte (L ≈ 80 mm, aire ≈ 91 500 mm², moyenne de groupe citée dans `slam`)
+//! ([`PitParams::adult`]) ; crête 0,0022 en DPF* de `slam`, la plus reproductible chez le fœtus ; aire par défaut
+//! relevée à 0,4 % de la surface ([`FETAL_AREA`], choix du 25 décembre 2026). Exclure la paroi médiale par le masque
+//! du cortex ([`sulcal_pits_masked`]).
 
 use std::collections::HashSet;
 
@@ -58,8 +60,24 @@ pub fn slam_depth(mesh: &TriMesh) -> Vec<f64> {
         .collect()
 }
 
+/// Aire minimale d'un bassin par défaut, en fraction de la surface : 0,4 %, choisie sur des fœtus de 21 à 37 SA (deux
+/// segmentations d'une même séance, séances successives) parce qu'elle rend les puits nettement plus reproductibles
+/// que l'aire adulte de l'article (0,055 %), en gardant une cinquantaine de puits par hémisphère.
+pub const FETAL_AREA: f64 = 0.004;
+
 impl Default for PitParams {
+    /// Réglages fœtaux : crête et distance de l'article ramenées à l'échelle, aire [`FETAL_AREA`].
     fn default() -> Self {
+        Self {
+            area: FETAL_AREA,
+            ..Self::adult()
+        }
+    }
+}
+
+impl PitParams {
+    /// Réglages de l'article chez l'adulte (aire 50 mm², distance 20 mm, ramenées à l'échelle) et crête provisoire.
+    pub fn adult() -> Self {
         Self {
             ridge: 0.0022,
             distance: 20.0 / L_ADULT,

@@ -25,12 +25,16 @@ pub struct PitsArgs {
     /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de la DPF* de slam ; provisoire)
     #[arg(long, default_value_t = PitParams::default().ridge)]
     pub ridge: f64,
-    /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface
+    /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface (0,4 % : réglage
+    /// fœtal ; `--adult` pour celui de l'article)
     #[arg(long, default_value_t = PitParams::default().area)]
     pub area: f64,
     /// Distance entre puits sous laquelle deux bassins à crête basse fusionnent, en fraction de L (1 : sans condition)
     #[arg(long, default_value_t = PitParams::default().distance)]
     pub distance: f64,
+    /// Réglages adultes de l'article (aire minimale 0,055 % au lieu de 0,4 %), à la place des défauts fœtaux
+    #[arg(long)]
+    pub adult: bool,
     /// Masque des sommets gardés (`.shape.gii`, valeur > 0,5), par exemple `_cortex.shape.gii` de `surfx run` pour
     /// exclure la paroi médiale ; les sommets exclus n'ont ni puits ni bassin (-1)
     #[arg(long)]
@@ -52,10 +56,14 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
     let mesh = surfoxide_io::read_mesh(&args.surface).map_err(|e| format!("{}: {e}", args.surface.display()))?;
     let length = Length::ConvexHull.of(&mesh);
     let depth = depth_of(&mesh, args.depth.as_ref())?;
-    let params = PitParams {
-        ridge: args.ridge,
-        area: args.area,
-        distance: args.distance,
+    let params = if args.adult {
+        PitParams::adult()
+    } else {
+        PitParams {
+            ridge: args.ridge,
+            area: args.area,
+            distance: args.distance,
+        }
     };
     let keep: Option<Vec<bool>> = match &args.mask {
         Some(p) => Some(read_field(p, mesh.n_vertices())?.into_iter().map(|v| v > 0.5).collect()),
