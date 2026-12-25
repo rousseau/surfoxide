@@ -4,7 +4,7 @@
 //! - `<préfixe>_pits.shape.gii` : `pits` (1 au sommet d'un puits, 0 ailleurs) et `basins` (rang du puits du bassin,
 //!   du plus profond, 0, au moins profond) ;
 //! - `<préfixe>_pits.json` : longueur caractéristique, seuils (relatifs et en mm), puits (sommet, position, DPF*,
-//!   aire du bassin en mm²).
+//!   aire du bassin en mm²). Profondeur : DPF* de `slam`, code de référence des puits.
 
 use std::path::PathBuf;
 
@@ -18,10 +18,11 @@ use crate::register::{read_field, write_json};
 pub struct PitsArgs {
     /// Surface fermée (blanche ; GIfTI, VTP, PLY, STL, FreeSurfer)
     pub surface: PathBuf,
-    /// DPF* déjà calculée (`surfx depth`, `_dpfstar.shape.gii`) ; sans elle, calculée ici avec α_ref = 500
+    /// Profondeur déjà calculée, à l'échelle de la DPF* de slam ; sans elle, celle de slam est calculée ici (DPF* de
+    /// α_ref = 125 divisée par 8 ; `surfx depth`, α_ref = 500, n'a pas cette échelle)
     #[arg(long)]
     pub depth: Option<PathBuf>,
-    /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de DPF*)
+    /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de la DPF* de slam ; provisoire)
     #[arg(long, default_value_t = PitParams::default().ridge)]
     pub ridge: f64,
     /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface
@@ -84,7 +85,7 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
         "pits": r.pits.iter().map(|p| serde_json::json!({
             "vertex": p.vertex,
             "position": v[p.vertex],
-            "dpfstar": p.depth,
+            "depth_slam": p.depth,
             "basin_area_mm2": p.basin_area,
         })).collect::<Vec<_>>(),
     });

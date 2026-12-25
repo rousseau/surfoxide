@@ -3,7 +3,8 @@
 
 Pour chaque surface blanche : DPF* de slam et de surfx (corrélation, pente), puits de slam (sa DPF*, son
 `watershed`), puits de surfx sur la DPF* de slam (même profondeur : écarts dus à la seule ligne de partage des eaux)
-puis sur sa propre DPF* (seuil de crête ramené par la pente). Appariement des puits : plus proche voisin réciproque à
+puis sur sa propre profondeur (`slam_depth` : DPF* de α_ref = 125 divisée par 8, censée égaler celle de slam ; mêmes
+seuils). Appariement des puits : plus proche voisin réciproque à
 moins de `--match-mm`. Environnement : `pip install brain-slam potpourri3d nibabel trimesh` (hors dépôt).
 
     python3 scripts/pits_slam.py --out ~/scratch/i5-pits-slam [--weeks 28 32 36]
@@ -57,7 +58,7 @@ def main():
     from slam import io as sio
     from slam import watershed as swat
 
-    # Seuils de surfx (sa sortie JSON) traduits dans la sémantique de slam ; crête ramenée à l'échelle de sa DPF*.
+    # Seuils de surfx (sa sortie JSON) traduits dans la sémantique de slam (crête déjà en DPF* de slam).
     rows = []
     for w in a.weeks:
         for side, h in (("left", "L"), ("right", "R")):
@@ -67,12 +68,13 @@ def main():
             p = ours["params"]
             mesh = sio.load_mesh(str(surface))
             _, dpf_slam, voronoi = swat.compute_mesh_features(mesh)
-            # DPF* de surfx, pour la pente.
-            subprocess.run([str(SURFX), "depth", str(surface), "--out", str(stem)], check=True, capture_output=True)
-            dpf_sx = nib.load(f"{stem}_dpfstar.shape.gii").darrays[0].data.astype(float)
+            # Profondeur de surfx à l'échelle de slam (α_ref = 125, divisée par 8), pour la pente.
+            subprocess.run([str(SURFX), "depth", str(surface), "--alpha", "125", "--out", str(stem)], check=True,
+                           capture_output=True)
+            dpf_sx = nib.load(f"{stem}_dpfstar.shape.gii").darrays[0].data.astype(float) / 8.0
             slope = float(np.polyfit(dpf_sx, dpf_slam, 1)[0])
             corr = float(np.corrcoef(dpf_sx, dpf_slam)[0, 1])
-            ridge_slam = p["ridge"] * slope
+            ridge_slam = p["ridge"]
             basins, _, _ = swat.watershed(mesh, voronoi, dpf_slam, 100 * p["distance_fraction"], ridge_slam,
                                           100 * p["area_fraction"])
             slam_pits = np.array([mesh.vertices[b["pit_index"]] for b in basins.values()])

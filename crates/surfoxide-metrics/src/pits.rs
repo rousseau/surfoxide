@@ -11,21 +11,25 @@
 //! `area` × aire de la surface est fusionné, du plus petit au plus grand, dans le bassin voisin avec lequel il partage
 //! la plus longue frontière.
 //!
-//! Écarts à `slam` : distance entre puits le long des arêtes (Dijkstra) au lieu de la méthode de la chaleur ; pas de
-//! masque de la paroi médiale. Seuils par défaut : ceux de l'article chez l'adulte (distance 20 mm, aire 50 mm²)
-//! ramenés à un hémisphère adulte (L ≈ 80 mm, aire ≈ 91 500 mm², moyenne de groupe citée dans `slam`) ; la crête
-//! (1,5 mm sur la DPF de α = 0,03 mm⁻²) est ramenée à la DPF* de surfoxide (division par L, amplitude en 1/α) :
-//! provisoire, à étalonner contre `slam` sur l'atlas fœtal.
+//! La profondeur attendue est la DPF* de `slam` ([`slam_depth`]) : celle de `surfx depth` suit le code DPF-star des
+//! auteurs, dont la normalisation diffère (α_ref = 500 y équivaut à α = 2000 dans `slam`, pour une amplitude huit fois
+//! plus grande) ; `slam` et ses seuils sont la référence des puits.
+//!
+//! Écarts à `slam` : distance entre puits par marche rapide ([`crate::geodesic`]) au lieu de la méthode de la chaleur
+//! (à 1 ou 2 % l'une de l'autre) ; pas de filtre des courbures aberrantes (1 % des sommets) ; pas de masque de la paroi
+//! médiale. Sur l'atlas fœtal dHCP (28, 32 et 36 SA), avec la même profondeur et la même distance, les puits sont les
+//! mêmes sommets que ceux de `slam` (332 sur 332). Seuils par défaut : distance 20 mm et aire 50 mm² de l'article,
+//! ramenés à un hémisphère adulte (L ≈ 80 mm, aire ≈ 91 500 mm², moyenne de groupe citée dans `slam`) ; crête
+//! provisoire (0,0022 en DPF* de `slam`), à étalonner sur le fœtus.
 
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::HashSet;
 
 use surfoxide_core::TriMesh;
 
 /// Seuils de fusion des bassins (sémantique de `slam`).
 #[derive(Debug, Clone, Copy)]
 pub struct PitParams {
-    /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de DPF*).
+    /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de la DPF* de `slam`).
     pub ridge: f64,
     /// Distance entre puits sous laquelle deux bassins à crête basse fusionnent, en fraction de L ; 1 ou plus : pas de
     /// condition de distance (`thresh_dist_perc` ≥ 100 dans `slam`).
@@ -38,11 +42,26 @@ pub struct PitParams {
 const L_ADULT: f64 = 80.0;
 const AREA_ADULT: f64 = 91_500.0;
 
+/// α_ref de la DPF* de surfoxide qui donne celle de `slam` (α = 500), à un facteur [`SLAM_SCALE`] près.
+pub const SLAM_ALPHA_REF: f64 = 125.0;
+/// Facteur qui ramène cette DPF* à l'amplitude de celle de `slam`.
+pub const SLAM_SCALE: f64 = 1.0 / 8.0;
+
+/// DPF* de `slam` (α = 500) : DPF* de surfoxide de paramètre [`SLAM_ALPHA_REF`], multipliée par [`SLAM_SCALE`]
+/// (corrélation de 0,996 à 0,9999 sur l'atlas fœtal dHCP, 1 sans le filtre des courbures de `slam`).
+pub fn slam_depth(mesh: &TriMesh) -> Vec<f64> {
+    let curv = crate::curvature(mesh);
+    crate::dpf_star(mesh, &curv.mean, SLAM_ALPHA_REF, crate::Length::ConvexHull)
+        .depth
+        .into_iter()
+        .map(|d| d * SLAM_SCALE)
+        .collect()
+}
+
 impl Default for PitParams {
     fn default() -> Self {
-        let alpha_star = crate::depth::ALPHA_REF / (L_ADULT * L_ADULT);
         Self {
-            ridge: 1.5 / L_ADULT * (0.03 / alpha_star),
+            ridge: 0.0022,
             distance: 20.0 / L_ADULT,
             area: 50.0 / AREA_ADULT,
         }
@@ -111,50 +130,13 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-#[derive(PartialEq)]
-struct Item(f64, usize);
-impl Eq for Item {}
-impl PartialOrd for Item {
-    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Item {
-    fn cmp(&self, o: &Self) -> Ordering {
-        o.0.total_cmp(&self.0)
-    }
-}
-
-/// Distance de `a` à `b` le long des arêtes, ou l'infini si elle dépasse `limit`.
-fn edge_distance(nb: &[Vec<(usize, f64)>], a: usize, b: usize, limit: f64) -> f64 {
-    let mut dist = std::collections::HashMap::new();
-    let mut heap = BinaryHeap::new();
-    dist.insert(a, 0.0);
-    heap.push(Item(0.0, a));
-    while let Some(Item(d, i)) = heap.pop() {
-        if i == b {
-            return d;
-        }
-        if d > *dist.get(&i).unwrap_or(&f64::INFINITY) {
-            continue;
-        }
-        for &(j, w) in &nb[i] {
-            let e = d + w;
-            if e < limit && e < *dist.get(&j).unwrap_or(&f64::INFINITY) {
-                dist.insert(j, e);
-                heap.push(Item(e, j));
-            }
-        }
-    }
-    f64::INFINITY
-}
-
 /// Puits sulcaux de `mesh` pour la profondeur `dpf` (DPF*, une valeur par sommet, négative au fond des sillons) et la
 /// longueur caractéristique `length` (mm) de la DPF*.
 pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams) -> Pits {
     let n = mesh.n_vertices();
     assert_eq!(dpf.len(), n, "une profondeur par sommet");
     let nb = neighbours(mesh);
+    let geodesic = crate::geodesic::Geodesic::new(mesh);
     let areas = vertex_areas(mesh);
     let total_area: f64 = areas.iter().sum();
     let dist_max = params.distance * length;
@@ -204,7 +186,7 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
             let mut merge = false;
             if ridge < params.ridge {
                 let d = if check_distance {
-                    edge_distance(&nb, pit[bi], pit[bj], dist_max)
+                    geodesic.distance(pit[bi], pit[bj], dist_max)
                 } else {
                     0.0
                 };
@@ -431,9 +413,13 @@ mod tests {
             s.faces().to_vec(),
         )
         .unwrap();
-        let curv = crate::curvature(&dented);
-        let d = crate::dpf_star(&dented, &curv.mean, crate::depth::ALPHA_REF, crate::Length::ConvexHull);
-        let r = sulcal_pits(&dented, &d.depth, d.characteristic_length, &PitParams::default());
+        let depth = slam_depth(&dented);
+        let r = sulcal_pits(
+            &dented,
+            &depth,
+            crate::Length::ConvexHull.of(&dented),
+            &PitParams::default(),
+        );
         // Les quatre puits les plus profonds tombent chacun dans une fossette.
         assert!(r.pits.len() >= 4);
         for c in CENTRES {
