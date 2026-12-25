@@ -36,22 +36,18 @@ pub struct PitsArgs {
     pub out: PathBuf,
 }
 
+/// Profondeur des puits : le champ donné, sinon la DPF* de slam.
+fn depth_of(mesh: &surfoxide_core::TriMesh, path: Option<&PathBuf>) -> Result<Vec<f64>, String> {
+    match path {
+        Some(p) => read_field(p, mesh.n_vertices()),
+        None => Ok(surfoxide_metrics::slam_depth(mesh)),
+    }
+}
+
 pub fn run(args: &PitsArgs) -> Result<(), String> {
     let mesh = surfoxide_io::read_mesh(&args.surface).map_err(|e| format!("{}: {e}", args.surface.display()))?;
     let length = Length::ConvexHull.of(&mesh);
-    let depth = match &args.depth {
-        Some(p) => read_field(p, mesh.n_vertices())?,
-        None => {
-            let curv = surfoxide_metrics::curvature(&mesh);
-            surfoxide_metrics::dpf_star(
-                &mesh,
-                &curv.mean,
-                surfoxide_metrics::depth::ALPHA_REF,
-                Length::ConvexHull,
-            )
-            .depth
-        }
-    };
+    let depth = depth_of(&mesh, args.depth.as_ref())?;
     let params = PitParams {
         ridge: args.ridge,
         area: args.area,
@@ -100,4 +96,24 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
         params.distance * length
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use surfoxide_core::shapes::icosphere;
+
+    #[test]
+    fn profondeur_par_defaut_celle_de_slam() {
+        let s = icosphere(3, 1.0);
+        let m = surfoxide_core::TriMesh::new(
+            s.vertices()
+                .iter()
+                .map(|p| [30.0 * p[0], 20.0 * p[1] * (1.0 + 0.1 * p[0]), 15.0 * p[2]])
+                .collect(),
+            s.faces().to_vec(),
+        )
+        .unwrap();
+        assert_eq!(depth_of(&m, None).unwrap(), surfoxide_metrics::slam_depth(&m));
+    }
 }
