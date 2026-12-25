@@ -76,7 +76,7 @@ fn attr_map(e: &quick_xml::events::BytesStart) -> Result<BTreeMap<String, String
         let a = a.map_err(|e| IoError::Format(format!("GIfTI : attribut illisible : {e}")))?;
         let key = String::from_utf8_lossy(a.key.as_ref()).into_owned();
         let value = a
-            .unescape_value()
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|e| IoError::Format(format!("GIfTI : attribut illisible : {e}")))?
             .into_owned();
         m.insert(key, value);
