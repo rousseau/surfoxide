@@ -19,4 +19,4 @@ pub mod sparse;
 
 pub use curvature::{curvature, Curvature};
 pub use depth::{depth_potential, dpf_star, DpfStar, Length};
-pub use pits::{slam_depth, sulcal_pits, Pit, PitParams, Pits};
+pub use pits::{slam_depth, sulcal_pits, sulcal_pits_masked, Pit, PitParams, Pits};

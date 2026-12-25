@@ -133,8 +133,21 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 /// Puits sulcaux de `mesh` pour la profondeur `dpf` (DPF*, une valeur par sommet, négative au fond des sillons) et la
 /// longueur caractéristique `length` (mm) de la DPF*.
 pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams) -> Pits {
+    sulcal_pits_masked(mesh, dpf, length, params, None)
+}
+
+/// Bassin des sommets exclus par le masque (`Pits::basin`).
+pub const EXCLUDED: usize = usize::MAX;
+
+/// Comme [`sulcal_pits`], en excluant de l'inondation les sommets où `keep` est faux (paroi médiale, comme le masque
+/// de `slam`) : ils n'ont ni puits ni bassin ([`EXCLUDED`]) ; le seuil d'aire reste relatif à toute la surface.
+pub fn sulcal_pits_masked(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams, keep: Option<&[bool]>) -> Pits {
     let n = mesh.n_vertices();
     assert_eq!(dpf.len(), n, "une profondeur par sommet");
+    if let Some(k) = keep {
+        assert_eq!(k.len(), n, "un masque par sommet");
+    }
+    let kept_vertex = |i: usize| keep.is_none_or(|k| k[i]);
     let nb = neighbours(mesh);
     let geodesic = crate::geodesic::Geodesic::new(mesh);
     let areas = vertex_areas(mesh);
@@ -152,7 +165,7 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
     let mut pit: Vec<usize> = Vec::new();
     let mut parent: Vec<usize> = Vec::new();
     let mut met: Vec<HashSet<usize>> = Vec::new();
-    for &i in &order {
+    for &i in order.iter().filter(|&&i| kept_vertex(i)) {
         let mut labelled: Vec<usize> = nb[i].iter().map(|&(j, _)| j).filter(|&j| label[j] != NONE).collect();
         if labelled.is_empty() {
             label[i] = pit.len();
@@ -208,14 +221,14 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
             }
         }
     }
-    for l in label.iter_mut() {
+    for l in label.iter_mut().filter(|l| **l != NONE) {
         *l = find(&mut parent, *l);
     }
 
     // Petits bassins : du plus petit au plus grand (aires d'avant ce filtrage, comme `slam`), fusionnés dans le
     // voisin de plus longue frontière.
     let mut area = vec![0.0; pit.len()];
-    for i in 0..n {
+    for i in (0..n).filter(|&i| label[i] != NONE) {
         area[label[i]] += areas[i];
     }
     let mut small: Vec<(usize, f64)> = (0..pit.len())
@@ -227,10 +240,10 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
         let b = find(&mut parent, b);
         let mut border: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for i in 0..n {
-            if find(&mut parent, label[i]) != b {
+            if label[i] == NONE || find(&mut parent, label[i]) != b {
                 continue;
             }
-            for &(j, _) in &nb[i] {
+            for &(j, _) in nb[i].iter().filter(|&&(j, _)| label[j] != NONE) {
                 let lj = find(&mut parent, label[j]);
                 if lj != b && met[b].contains(&lj) {
                     *border.entry(lj).or_default() += 1;
@@ -257,7 +270,7 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
     kept.sort_by(|&a, &b| dpf[pit[a]].total_cmp(&dpf[pit[b]]).then(a.cmp(&b)));
     let mut index = vec![NONE; pit.len()];
     let mut basin_area = vec![0.0; pit.len()];
-    for i in 0..n {
+    for i in (0..n).filter(|&i| label[i] != NONE) {
         basin_area[find(&mut parent, label[i])] += areas[i];
     }
     let pits: Vec<Pit> = kept
@@ -272,7 +285,15 @@ pub fn sulcal_pits(mesh: &TriMesh, dpf: &[f64], length: f64, params: &PitParams)
             }
         })
         .collect();
-    let basin = (0..n).map(|i| index[find(&mut parent, label[i])]).collect();
+    let basin = (0..n)
+        .map(|i| {
+            if label[i] == NONE {
+                EXCLUDED
+            } else {
+                index[find(&mut parent, label[i])]
+            }
+        })
+        .collect();
     Pits { pits, basin }
 }
 
@@ -366,6 +387,25 @@ mod tests {
         );
         let smallest = r.pits.iter().map(|p| p.basin_area).fold(f64::MAX, f64::min) / s.area();
         assert_eq!(count(0.0, 1.0, smallest * 1.01), 1);
+    }
+
+    #[test]
+    fn masque_exclut_des_sommets() {
+        let s = icosphere(4, 1.0);
+        let dpf: Vec<f64> = s
+            .vertices()
+            .iter()
+            .map(|&p| -CENTRES.iter().map(|&c| gauss(p, unit(c), 0.5)).sum::<f64>())
+            .collect();
+        // Hémisphère x < 0 exclu : les puits en (−1, 0, 0) disparaissent, les sommets exclus n'ont pas de bassin.
+        let keep: Vec<bool> = s.vertices().iter().map(|p| p[0] > -0.2).collect();
+        let r = sulcal_pits_masked(&s, &dpf, 1.0, &PitParams::default(), Some(&keep));
+        assert!(r.pits.iter().all(|p| keep[p.vertex]));
+        assert!(!r.pits.iter().any(|p| angle(s.vertices()[p.vertex], CENTRES[1]) < 5.0));
+        assert!(r.pits.iter().any(|p| angle(s.vertices()[p.vertex], CENTRES[0]) < 5.0));
+        for (b, k) in r.basin.iter().zip(&keep) {
+            assert_eq!(*b == EXCLUDED, !k);
+        }
     }
 
     #[test]

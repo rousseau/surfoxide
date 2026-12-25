@@ -6,8 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
-use surfoxide_io::sorties::suffixe;
 use surfoxide_core::Hemisphere;
+use surfoxide_io::sorties::suffixe;
 
 use crate::register::{self, NewMsmArgs, RegisterArgs};
 
@@ -117,6 +117,7 @@ pub fn run(out: &Path, hemis: &[Hemisphere], args: &ChainArgs) -> Result<bool, S
                 ridge: defaults.ridge,
                 area: defaults.area,
                 distance: defaults.distance,
+                mask: None,
                 out: prefix.clone(),
             };
             if let Err(e) = crate::pits::run(&pa) {
