@@ -41,6 +41,40 @@ impl ChainArgs {
     pub fn any(&self) -> bool {
         self.sphere || self.register || self.pits
     }
+
+    /// Vérifie, avant tout calcul, ce dont `--register` aura besoin : dossier de l'atlas et exécutable de newMSM.
+    pub fn check(&self) -> Result<(), String> {
+        if !self.register {
+            return Ok(());
+        }
+        let atlas = self
+            .atlas_dir
+            .as_ref()
+            .ok_or("--register : dossier de l'atlas absent (--atlas-dir ou OXIDE_DHCP_ATLAS)")?;
+        if !atlas.is_dir() {
+            return Err(format!(
+                "--register : dossier de l'atlas introuvable : {}",
+                atlas.display()
+            ));
+        }
+        if find_executable(&self.newmsm).is_none() {
+            return Err(format!(
+                "--register : newMSM introuvable ({} ; --newmsm ou SURFX_NEWMSM)",
+                self.newmsm.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Chemin de l'exécutable `exe` : tel quel s'il contient un séparateur, sinon cherché dans le PATH.
+fn find_executable(exe: &Path) -> Option<PathBuf> {
+    if exe.components().count() > 1 {
+        return exe.is_file().then(|| exe.to_path_buf());
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
 }
 
 /// Semaine de l'atlas pour l'âge gestationnel `ga` : arrondi, ramené entre 21 et 36.
@@ -158,5 +192,38 @@ mod tests {
         ] {
             assert_eq!(format!("{out}{}", suffixe(id, "L")), written, "sortie {id}");
         }
+        assert_eq!(
+            format!("{out}{}", suffixe("atlas_space", "L").replace("{week}", "28")),
+            "x_hemi-L_space-dhcpweek28.shape.gii"
+        );
+    }
+
+    #[test]
+    fn recalage_verifie_avant_les_calculs() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(flatten)]
+            c: ChainArgs,
+        }
+        let t = T::parse_from(["t", "--register", "--ga", "28", "--atlas-dir", "/nulle/part"]);
+        assert!(t.c.check().unwrap_err().contains("atlas"));
+        let dir = std::env::temp_dir();
+        let d = dir.to_str().unwrap();
+        let t = T::parse_from([
+            "t",
+            "--register",
+            "--ga",
+            "28",
+            "--atlas-dir",
+            d,
+            "--newmsm",
+            "/nulle/newmsm",
+        ]);
+        assert!(t.c.check().unwrap_err().contains("newMSM"));
+        let t = T::parse_from(["t", "--register", "--ga", "28", "--atlas-dir", d, "--newmsm", "sh"]);
+        assert!(t.c.check().is_ok());
+        let t = T::parse_from(["t", "--pits"]);
+        assert!(t.c.check().is_ok());
     }
 }

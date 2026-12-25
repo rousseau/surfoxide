@@ -15,7 +15,7 @@ pub struct Sortie {
     pub id: &'static str,
     /// Nature (`surface`, `field`, `metadata`, `table`), qui décide de l'affichage dans guioxide.
     pub nature: &'static str,
-    /// Suffixe du nom de fichier ; `{hemi}` vaut `L` ou `R`.
+    /// Suffixe du nom de fichier ; `{hemi}` vaut `L` ou `R`, `{week}` la semaine de l'atlas fœtal dHCP (21 à 36).
     pub suffix: &'static str,
     /// Écrite à chaque exécution réussie (les sorties facultatives ne conditionnent pas l'avancement).
     pub required: bool,
@@ -105,6 +105,13 @@ pub const SORTIES: &[Sortie] = &[
         per_hemi: true,
     },
     Sortie {
+        id: "atlas_space",
+        nature: "field",
+        suffix: "_hemi-{hemi}_space-dhcpweek{week}.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
         id: "register",
         nature: "metadata",
         suffix: "_hemi-{hemi}_register.json",
@@ -181,7 +188,7 @@ mod tests {
             };
             s = s.replace(open, &remplacement);
         }
-        s.replace("{sub}", "01").replace("{hemi}", hemi)
+        s.replace("{sub}", "01").replace("{hemi}", hemi).replace("{week}", "28")
     }
 
     /// Chaque motif, résolu, égale le chemin que construit `derivative_dir` + préfixe + suffixe (celui du code
@@ -199,7 +206,11 @@ mod tests {
             .unwrap();
             for s in SORTIES {
                 let attendu = d.anat.join(format!("{}{}", d.prefix, suffixe(s.id, "L")));
-                let relatif = attendu.strip_prefix(&d.pipeline).unwrap().to_string_lossy().to_string();
+                let relatif = attendu
+                    .strip_prefix(&d.pipeline)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace("{week}", "28");
                 assert_eq!(resolu(&s.pattern(), ses, "L"), relatif, "sortie {}", s.id);
             }
         }
