@@ -28,6 +28,7 @@
 //! - `phantom` : fantôme à vérité connue (étiquettes, fractions de volume partiel, T2w, champs vrais) d'un couple
 //!   blanche/piale (plan qualité, `surfoxide-bench`).
 
+mod chain;
 mod compare;
 mod dataset;
 mod describe;
@@ -139,6 +140,8 @@ enum Command {
         /// Distance minimale exigée entre surface blanche et piale (mm)
         #[arg(long, default_value_t = 0.02)]
         min_thickness: f64,
+        #[command(flatten)]
+        chain: chain::ChainArgs,
         /// Préfixe des fichiers écrits : <préfixe>_hemi-L_{white,pial}.surf.gii, … (hors BIDS)
         #[arg(long, short, required_unless_present = "bids", conflicts_with = "bids")]
         out: Option<PathBuf>,
@@ -803,6 +806,7 @@ fn main() -> ExitCode {
             params,
             pial,
             min_thickness,
+            chain,
             out,
             bids,
             participant,
@@ -815,7 +819,19 @@ fn main() -> ExitCode {
                 _ => Ok((seg.expect("exigé par clap"), out.expect("exigé par clap"))),
             };
             target.and_then(|(seg, out)| {
-                white::run(&seg, &labels, &hemis, &params, Some(&pial), min_thickness, &out).and_then(contract)
+                chain.check()?;
+                let valid = white::run(&seg, &labels, &hemis, &params, Some(&pial), min_thickness, &out)?;
+                let chained = if chain.any() {
+                    chain::run(&out, &hemis, &chain)?
+                } else {
+                    true
+                };
+                contract(valid)?;
+                if chained {
+                    Ok(())
+                } else {
+                    Err("suite de la chaîne (sphère, recalage, puits) en échec (voir ci-dessus)".into())
+                }
             })
         }
     };

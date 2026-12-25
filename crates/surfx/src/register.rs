@@ -831,6 +831,7 @@ pub fn run(args: &RegisterArgs) -> Result<(), String> {
     let value = serde_json::json!({
         "sphere": args.sphere.display().to_string(),
         "atlas_week": args.atlas,
+        "newmsm_threads": args.msm.threads.max(1),
         "hemi": if left { "L" } else { "R" },
         "vertices": n,
         "orientation": orientation,

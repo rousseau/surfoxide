@@ -15,7 +15,7 @@ pub struct Sortie {
     pub id: &'static str,
     /// Nature (`surface`, `field`, `metadata`, `table`), qui décide de l'affichage dans guioxide.
     pub nature: &'static str,
-    /// Suffixe du nom de fichier ; `{hemi}` vaut `L` ou `R`.
+    /// Suffixe du nom de fichier ; `{hemi}` vaut `L` ou `R`, `{week}` la semaine de l'atlas fœtal dHCP (21 à 36).
     pub suffix: &'static str,
     /// Écrite à chaque exécution réussie (les sorties facultatives ne conditionnent pas l'avancement).
     pub required: bool,
@@ -23,7 +23,9 @@ pub struct Sortie {
     pub per_hemi: bool,
 }
 
-/// Sorties de `surfx run` : surfaces, champs par sommet, rapport de contrat par hémisphère, contrôle des maillages.
+/// Sorties de `surfx run` : surfaces, champs par sommet, rapport de contrat par hémisphère, contrôle des maillages ;
+/// avec `--sphere`, `--register`, `--pits` (plan d'intégration, I6), sphère, sphère recalée et champs de l'atlas
+/// reportés sur le sujet, puits sulcaux.
 pub const SORTIES: &[Sortie] = &[
     Sortie {
         id: "white",
@@ -78,6 +80,55 @@ pub const SORTIES: &[Sortie] = &[
         id: "report",
         nature: "metadata",
         suffix: "_hemi-{hemi}_report.json",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "sphere",
+        nature: "surface",
+        suffix: "_hemi-{hemi}_sphere.surf.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "sphere_reg",
+        nature: "surface",
+        suffix: "_hemi-{hemi}_sphere.reg.surf.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "atlas_fields",
+        nature: "field",
+        suffix: "_hemi-{hemi}_desc-atlas.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "atlas_space",
+        nature: "field",
+        suffix: "_hemi-{hemi}_space-dhcpweek{week}.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "register",
+        nature: "metadata",
+        suffix: "_hemi-{hemi}_register.json",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "pits",
+        nature: "field",
+        suffix: "_hemi-{hemi}_pits.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "pits_json",
+        nature: "metadata",
+        suffix: "_hemi-{hemi}_pits.json",
         required: false,
         per_hemi: true,
     },
@@ -137,7 +188,7 @@ mod tests {
             };
             s = s.replace(open, &remplacement);
         }
-        s.replace("{sub}", "01").replace("{hemi}", hemi)
+        s.replace("{sub}", "01").replace("{hemi}", hemi).replace("{week}", "28")
     }
 
     /// Chaque motif, résolu, égale le chemin que construit `derivative_dir` + préfixe + suffixe (celui du code
@@ -155,7 +206,11 @@ mod tests {
             .unwrap();
             for s in SORTIES {
                 let attendu = d.anat.join(format!("{}{}", d.prefix, suffixe(s.id, "L")));
-                let relatif = attendu.strip_prefix(&d.pipeline).unwrap().to_string_lossy().to_string();
+                let relatif = attendu
+                    .strip_prefix(&d.pipeline)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace("{week}", "28");
                 assert_eq!(resolu(&s.pattern(), ses, "L"), relatif, "sortie {}", s.id);
             }
         }

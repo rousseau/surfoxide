@@ -25,12 +25,20 @@ pub struct PitsArgs {
     /// Hauteur de crête sous laquelle deux bassins proches fusionnent (unités de la DPF* de slam ; provisoire)
     #[arg(long, default_value_t = PitParams::default().ridge)]
     pub ridge: f64,
-    /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface
+    /// Aire au plus de laquelle un bassin rejoint un voisin, en fraction de l'aire de la surface (0,4 % : réglage
+    /// fœtal ; `--adult` pour celui de l'article)
     #[arg(long, default_value_t = PitParams::default().area)]
     pub area: f64,
     /// Distance entre puits sous laquelle deux bassins à crête basse fusionnent, en fraction de L (1 : sans condition)
     #[arg(long, default_value_t = PitParams::default().distance)]
     pub distance: f64,
+    /// Réglages adultes de l'article (aire minimale 0,055 % au lieu de 0,4 %), à la place des défauts fœtaux
+    #[arg(long)]
+    pub adult: bool,
+    /// Masque des sommets gardés (`.shape.gii`, valeur > 0,5), par exemple `_cortex.shape.gii` de `surfx run` pour
+    /// exclure la paroi médiale ; les sommets exclus n'ont ni puits ni bassin (-1)
+    #[arg(long)]
+    pub mask: Option<PathBuf>,
     /// Préfixe des sorties
     #[arg(long, short)]
     pub out: PathBuf,
@@ -48,17 +56,35 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
     let mesh = surfoxide_io::read_mesh(&args.surface).map_err(|e| format!("{}: {e}", args.surface.display()))?;
     let length = Length::ConvexHull.of(&mesh);
     let depth = depth_of(&mesh, args.depth.as_ref())?;
-    let params = PitParams {
-        ridge: args.ridge,
-        area: args.area,
-        distance: args.distance,
+    let params = if args.adult {
+        PitParams::adult()
+    } else {
+        PitParams {
+            ridge: args.ridge,
+            area: args.area,
+            distance: args.distance,
+        }
     };
-    let r = surfoxide_metrics::sulcal_pits(&mesh, &depth, length, &params);
+    let keep: Option<Vec<bool>> = match &args.mask {
+        Some(p) => Some(read_field(p, mesh.n_vertices())?.into_iter().map(|v| v > 0.5).collect()),
+        None => None,
+    };
+    let r = surfoxide_metrics::sulcal_pits_masked(&mesh, &depth, length, &params, keep.as_deref());
     let mut marks = vec![0.0; mesh.n_vertices()];
     for p in &r.pits {
         marks[p.vertex] = 1.0;
     }
-    let basins: Vec<f64> = r.basin.iter().map(|&b| b as f64).collect();
+    let basins: Vec<f64> = r
+        .basin
+        .iter()
+        .map(|&b| {
+            if b == surfoxide_metrics::pits::EXCLUDED {
+                -1.0
+            } else {
+                b as f64
+            }
+        })
+        .collect();
     let p = format!("{}_pits.shape.gii", args.out.display());
     gifti::write_fields(
         &p,
@@ -77,6 +103,7 @@ pub fn run(args: &PitsArgs) -> Result<(), String> {
             "area_mm2": params.area * mesh.area(),
             "distance_mm": params.distance * length,
         },
+        "mask": args.mask.as_ref().map(|p| p.display().to_string()),
         "n_pits": r.pits.len(),
         "pits": r.pits.iter().map(|p| serde_json::json!({
             "vertex": p.vertex,
