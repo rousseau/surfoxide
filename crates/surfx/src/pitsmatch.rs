@@ -24,14 +24,21 @@ pub struct PitsMatchArgs {
     /// Distance maximale d'appariement (mm, sur la blanche k+1)
     #[arg(long, default_value_t = 5.0)]
     pub max_mm: f64,
+    /// Distance maximale en fraction de la longueur caractéristique L de la séance k+1, à la place de `--max-mm`
+    /// (5 mm est trop large avant 26 SA : le hasard seul y apparie 60 % des puits)
+    #[arg(long)]
+    pub max_l: Option<f64>,
     /// Bilan JSON écrit
     #[arg(long, short)]
     pub out: PathBuf,
 }
 
-fn pits(path: &PathBuf) -> Result<Vec<(usize, [f64; 3], f64)>, String> {
+type PitList = Vec<(usize, [f64; 3], f64)>;
+
+fn pits(path: &PathBuf) -> Result<(PitList, f64), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let length = v["characteristic_length_mm"].as_f64().unwrap_or(f64::NAN);
     let list = v["pits"]
         .as_array()
         .ok_or_else(|| format!("{} : pas de liste « pits »", path.display()))?;
@@ -43,7 +50,8 @@ fn pits(path: &PathBuf) -> Result<Vec<(usize, [f64; 3], f64)>, String> {
             let depth = p["depth_slam"].as_f64().unwrap_or(f64::NAN);
             Ok((vertex, pos, depth))
         })
-        .collect()
+        .collect::<Result<PitList, String>>()
+        .map(|l| (l, length))
 }
 
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -70,7 +78,12 @@ pub(crate) fn reciprocal(a: &[[f64; 3]], b: &[[f64; 3]], limit: f64) -> Vec<(usi
 }
 
 pub fn run(args: &PitsMatchArgs) -> Result<(), String> {
-    let (from, to) = (pits(&args.from_pits)?, pits(&args.to_pits)?);
+    let ((from, _), (to, length_to)) = (pits(&args.from_pits)?, pits(&args.to_pits)?);
+    let max_mm = match args.max_l {
+        Some(f) if length_to.is_finite() => f * length_to,
+        Some(_) => return Err(format!("{} : longueur caractéristique absente", args.to_pits.display())),
+        None => args.max_mm,
+    };
     let (corresp, _) = read_surface(&args.corresp)?;
     let carried: Vec<[f64; 3]> = from
         .iter()
@@ -83,7 +96,7 @@ pub fn run(args: &PitsMatchArgs) -> Result<(), String> {
         })
         .collect::<Result<_, _>>()?;
     let targets: Vec<[f64; 3]> = to.iter().map(|p| p.1).collect();
-    let pairs = reciprocal(&carried, &targets, args.max_mm);
+    let pairs = reciprocal(&carried, &targets, max_mm);
     let mut d: Vec<f64> = pairs.iter().map(|p| p.2).collect();
     d.sort_by(f64::total_cmp);
     let median = if d.is_empty() { f64::NAN } else { d[d.len() / 2] };
@@ -93,7 +106,7 @@ pub fn run(args: &PitsMatchArgs) -> Result<(), String> {
         "n_from": from.len(),
         "n_to": to.len(),
         "matched": pairs.len(),
-        "max_mm": args.max_mm,
+        "max_mm": max_mm,
         "distance_median_mm": median,
         "pairs": pairs.iter().map(|&(i, j, dd)| serde_json::json!({
             "from_vertex": from[i].0, "to_vertex": to[j].0, "distance_mm": dd,
