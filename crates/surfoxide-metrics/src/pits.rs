@@ -101,7 +101,7 @@ pub struct Pits {
     pub basin: Vec<usize>,
 }
 
-fn neighbours(mesh: &TriMesh) -> Vec<Vec<(usize, f64)>> {
+pub(crate) fn neighbours(mesh: &TriMesh) -> Vec<Vec<(usize, f64)>> {
     let v = mesh.vertices();
     let mut nb: Vec<Vec<(usize, f64)>> = vec![Vec::new(); v.len()];
     for f in mesh.faces() {

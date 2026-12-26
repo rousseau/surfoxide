@@ -1,5 +1,5 @@
 //! Suite de `surfx run` (plan d'intégration, I6) : après les surfaces, sphère (I2), recalage sur l'atlas fœtal dHCP
-//! (I3) et puits sulcaux (I5) de chaque hémisphère, en une seule commande, avec les noms de la table des sorties
+//! (I3), puits sulcaux et régions (I5) de chaque hémisphère, en une seule commande, avec les noms de la table des sorties
 //! (`surfoxide_io::sorties`). Chaque étape lit les fichiers que la précédente vient d'écrire ; l'échec d'une étape
 //! (sphère retournée, newMSM absent ou en erreur) est signalé, n'arrête pas l'autre hémisphère, et rend la commande
 //! en échec.
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use surfoxide_core::Hemisphere;
 use surfoxide_io::sorties::suffixe;
+use surfoxide_mask::LabelTable;
 
 use crate::register::{self, NewMsmArgs, RegisterArgs};
 
@@ -35,15 +36,43 @@ pub struct ChainArgs {
     /// Puits sulcaux et bassins de chaque blanche (Auzias et al. 2015 ; réglages fœtaux, paroi médiale exclue)
     #[arg(long)]
     pub pits: bool,
+    /// Régions corticales de chaque blanche : les six lobes de multi-BOUNTI-43 de l'hémisphère (paroi médiale
+    /// exclue) ; segmentation de `surfx run` si elle est en multibounti43, sinon celle de --regions-seg
+    #[arg(long)]
+    pub regions: bool,
+    /// Segmentation multi-BOUNTI-43 de la séance, dans le repère des surfaces (pour --regions quand `surfx run`
+    /// part d'une BOUNTI-19)
+    #[arg(long, requires = "regions")]
+    pub regions_seg: Option<PathBuf>,
 }
 
 impl ChainArgs {
     pub fn any(&self) -> bool {
-        self.sphere || self.register || self.pits
+        self.sphere || self.register || self.pits || self.regions
     }
 
-    /// Vérifie, avant tout calcul, ce dont `--register` aura besoin : dossier de l'atlas et exécutable de newMSM.
-    pub fn check(&self) -> Result<(), String> {
+    /// Segmentation lue par `--regions` : `--regions-seg`, sinon celle de `surfx run` (`seg`, table `labels`) si
+    /// elle est en multibounti43.
+    pub fn regions_seg(&self, seg: &Path, labels: &LabelTable) -> Result<PathBuf, String> {
+        match &self.regions_seg {
+            Some(p) => Ok(p.clone()),
+            None if labels.name == LabelTable::multibounti43().name => Ok(seg.to_path_buf()),
+            None => Err(format!(
+                "--regions : la segmentation est en {} (sans lobes) : donner --regions-seg (multi-BOUNTI-43)",
+                labels.name
+            )),
+        }
+    }
+
+    /// Vérifie, avant tout calcul, ce dont `--regions` et `--register` auront besoin : segmentation à lobes, dossier
+    /// de l'atlas et exécutable de newMSM.
+    pub fn check(&self, seg: &Path, labels: &LabelTable) -> Result<(), String> {
+        if self.regions {
+            let p = self.regions_seg(seg, labels)?;
+            if !p.is_file() {
+                return Err(format!("--regions : segmentation introuvable : {}", p.display()));
+            }
+        }
         if !self.register {
             return Ok(());
         }
@@ -84,7 +113,13 @@ pub fn atlas_week(ga: f64) -> u32 {
 
 /// Étapes demandées pour chaque hémisphère de `hemis`, sur les sorties de préfixe `out`. Rend `true` si toutes ont
 /// abouti.
-pub fn run(out: &Path, hemis: &[Hemisphere], args: &ChainArgs) -> Result<bool, String> {
+pub fn run(
+    out: &Path,
+    hemis: &[Hemisphere],
+    args: &ChainArgs,
+    seg: &Path,
+    labels: &LabelTable,
+) -> Result<bool, String> {
     let mut ok = true;
     for &hemi in hemis {
         let h = hemi.bids();
@@ -162,6 +197,21 @@ pub fn run(out: &Path, hemis: &[Hemisphere], args: &ChainArgs) -> Result<bool, S
                 ok = false;
             }
         }
+        if args.regions {
+            let cortex = path("cortex");
+            let ra = crate::regions::RegionsArgs {
+                surface: white.clone(),
+                seg: args.regions_seg(seg, labels)?,
+                labels: LabelTable::multibounti43(),
+                hemi: Some(hemi),
+                mask: cortex.exists().then_some(cortex),
+                out: prefix.clone(),
+            };
+            if let Err(e) = crate::regions::run(&ra) {
+                println!("hémisphère {hemi}, régions : erreur : {e}");
+                ok = false;
+            }
+        }
     }
     Ok(ok)
 }
@@ -188,6 +238,8 @@ mod tests {
             ("atlas_fields", "x_hemi-L_desc-atlas.shape.gii"),
             ("pits", "x_hemi-L_pits.shape.gii"),
             ("pits_json", "x_hemi-L_pits.json"),
+            ("regions", "x_hemi-L_desc-multibounti43_regions.shape.gii"),
+            ("regions_json", "x_hemi-L_desc-multibounti43_regions.json"),
             ("sphere", "x_hemi-L_sphere.surf.gii"),
         ] {
             assert_eq!(format!("{out}{}", suffixe(id, "L")), written, "sortie {id}");
@@ -206,8 +258,10 @@ mod tests {
             #[command(flatten)]
             c: ChainArgs,
         }
+        let seg = Path::new("/nulle/seg.nii.gz");
+        let b19 = LabelTable::bounti19();
         let t = T::parse_from(["t", "--register", "--ga", "28", "--atlas-dir", "/nulle/part"]);
-        assert!(t.c.check().unwrap_err().contains("atlas"));
+        assert!(t.c.check(seg, &b19).unwrap_err().contains("atlas"));
         let dir = std::env::temp_dir();
         let d = dir.to_str().unwrap();
         let t = T::parse_from([
@@ -220,10 +274,23 @@ mod tests {
             "--newmsm",
             "/nulle/newmsm",
         ]);
-        assert!(t.c.check().unwrap_err().contains("newMSM"));
+        assert!(t.c.check(seg, &b19).unwrap_err().contains("newMSM"));
         let t = T::parse_from(["t", "--register", "--ga", "28", "--atlas-dir", d, "--newmsm", "sh"]);
-        assert!(t.c.check().is_ok());
+        assert!(t.c.check(seg, &b19).is_ok());
         let t = T::parse_from(["t", "--pits"]);
-        assert!(t.c.check().is_ok());
+        assert!(t.c.check(seg, &b19).is_ok());
+        // --regions : une BOUNTI-19 n'a pas de lobes ; la multi-BOUNTI-43 de `surfx run` ou --regions-seg doit exister.
+        let t = T::parse_from(["t", "--regions"]);
+        assert!(t.c.check(seg, &b19).unwrap_err().contains("--regions-seg"));
+        assert!(t
+            .c
+            .check(seg, &LabelTable::multibounti43())
+            .unwrap_err()
+            .contains("introuvable"));
+        let here = std::env::current_exe().unwrap();
+        assert!(t.c.check(&here, &LabelTable::multibounti43()).is_ok());
+        let h = here.to_str().unwrap();
+        let t = T::parse_from(["t", "--regions", "--regions-seg", h]);
+        assert!(t.c.check(seg, &b19).is_ok());
     }
 }
