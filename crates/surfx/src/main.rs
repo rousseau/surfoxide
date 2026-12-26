@@ -823,10 +823,10 @@ fn main() -> ExitCode {
                 _ => Ok((seg.expect("exigé par clap"), out.expect("exigé par clap"))),
             };
             target.and_then(|(seg, out)| {
-                chain.check()?;
+                chain.check(&seg, &labels)?;
                 let valid = white::run(&seg, &labels, &hemis, &params, Some(&pial), min_thickness, &out)?;
                 let chained = if chain.any() {
-                    chain::run(&out, &hemis, &chain)?
+                    chain::run(&out, &hemis, &chain, &seg, &labels)?
                 } else {
                     true
                 };

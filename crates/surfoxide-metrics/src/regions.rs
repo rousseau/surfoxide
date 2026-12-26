@@ -2,7 +2,8 @@
 //! les voxels traversés en avançant le long de sa normale extérieure (de la blanche vers le cortex), restreint aux labels
 //! acceptés (par exemple les lobes corticaux d'un hémisphère dans multi-BOUNTI-43). Les sommets qui n'en rencontrent
 //! aucun prennent la région du sommet étiqueté le plus proche le long de la surface ; un filtre majoritaire retire les
-//! îlots d'un ou deux sommets. Les sommets exclus (paroi médiale) restent à 0.
+//! îlots d'un ou deux sommets, puis toute composante d'une région détachée de sa plus grande rejoint la région qui
+//! l'entoure. Les sommets exclus (paroi médiale) restent à 0.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -35,6 +36,8 @@ pub struct Regions {
     pub labels: Vec<i32>,
     /// Sommets étiquetés directement par la segmentation, les autres l'ayant été par voisinage.
     pub direct: usize,
+    /// Sommets des îlots (composantes d'une région détachées de sa plus grande) rendus à la région voisine.
+    pub islands: usize,
 }
 
 /// Régions de `mesh` (blanche, normales vers l'extérieur) d'après `seg` : seuls les labels pour lesquels `accept`
@@ -104,7 +107,57 @@ pub fn project_labels(
             }
         }
     }
-    Regions { labels, direct }
+    // Îlots : toute composante connexe d'une région autre que sa plus grande est rendue au voisinage.
+    let mut comp = vec![usize::MAX; n];
+    let mut sizes: Vec<(i32, usize)> = Vec::new();
+    for s in 0..n {
+        if labels[s] == 0 || comp[s] != usize::MAX {
+            continue;
+        }
+        let c = sizes.len();
+        let mut size = 0;
+        let mut stack = vec![s];
+        comp[s] = c;
+        while let Some(i) = stack.pop() {
+            size += 1;
+            for &(j, _) in &nb[i] {
+                if comp[j] == usize::MAX && labels[j] == labels[s] {
+                    comp[j] = c;
+                    stack.push(j);
+                }
+            }
+        }
+        sizes.push((labels[s], size));
+    }
+    let mut largest: HashMap<i32, usize> = HashMap::new();
+    for (c, &(l, size)) in sizes.iter().enumerate() {
+        let e = largest.entry(l).or_insert(c);
+        if size > sizes[*e].1 {
+            *e = c;
+        }
+    }
+    let island: Vec<bool> = (0..n)
+        .map(|i| labels[i] != 0 && largest[&labels[i]] != comp[i])
+        .collect();
+    let islands = island.iter().filter(|&&b| b).count();
+    if islands > 0 {
+        let mut file: VecDeque<usize> = (0..n).filter(|&i| labels[i] != 0 && !island[i]).collect();
+        let mut done: Vec<bool> = (0..n).map(|i| labels[i] != 0 && !island[i]).collect();
+        while let Some(i) = file.pop_front() {
+            for &(j, _) in &nb[i] {
+                if island[j] && !done[j] {
+                    labels[j] = labels[i];
+                    done[j] = true;
+                    file.push_back(j);
+                }
+            }
+        }
+    }
+    Regions {
+        labels,
+        direct,
+        islands,
+    }
 }
 
 /// Label le plus fréquent ; à égalité, le plus petit (résultat indépendant de l'ordre de la table).
@@ -166,6 +219,29 @@ mod tests {
         // La calotte z > 15 (label refusé) est comblée par voisinage : moins de sommets directs que de sommets.
         assert!(r.direct < v.len());
         assert!(r.direct > v.len() / 2);
+    }
+
+    #[test]
+    fn une_composante_par_region() {
+        // Une tache de label 12 dans la moitié 10 (x < -10, |y|, |z| < 4) : îlot rendu à 10.
+        let (s, mut seg) = scene();
+        for k in 0..64 {
+            for j in 0..64 {
+                for i in 0..64 {
+                    let p = [i as f64 - 32.0, j as f64 - 32.0, k as f64 - 32.0];
+                    if p[0] < -10.0 && p[1].abs() < 4.0 && p[2].abs() < 4.0 && seg.get(i, j, k) == 10 {
+                        seg.set(i, j, k, 12);
+                    }
+                }
+            }
+        }
+        let r = project_labels(&s, &seg, |l| l == 10 || l == 12, None, &RegionParams::default());
+        assert!(r.islands > 0);
+        for (p, &l) in s.vertices().iter().zip(&r.labels) {
+            if p[0] < -2.0 {
+                assert_eq!(l, 10);
+            }
+        }
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! Sorties de `--out <préfixe>` :
 //! - `<préfixe>_desc-<table>_regions.shape.gii` : champ `regions`, label de la segmentation par sommet (0 : exclu) ;
 //! - `<préfixe>_desc-<table>_regions.json` : table, hémisphère, sommets étiquetés directement ou par voisinage, aire
-//!   (mm²) et part de la surface de chaque région.
+//!   (mm²) et part de la surface de chaque région. Les chemins d'entrée y sont recopiés tels quels (ils peuvent
+//!   contenir le code du sujet).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -91,6 +92,7 @@ pub fn run(args: &RegionsArgs) -> Result<(), String> {
         "mask": args.mask.as_ref().map(|p| p.display().to_string()),
         "vertices": mesh.n_vertices(),
         "direct": r.direct,
+        "islands": r.islands,
         "regions": regions,
     });
     let j = format!("{}_desc-{name}_regions.json", args.out.display());

@@ -24,7 +24,7 @@ pub struct Sortie {
 }
 
 /// Sorties de `surfx run` : surfaces, champs par sommet, rapport de contrat par hémisphère, contrôle des maillages ;
-/// avec `--sphere`, `--register`, `--pits` (plan d'intégration, I6), sphère, sphère recalée et champs de l'atlas
+/// avec `--sphere`, `--register`, `--pits`, `--regions` (plan d'intégration, I6), sphère, sphère recalée et champs de l'atlas
 /// reportés sur le sujet, puits sulcaux.
 pub const SORTIES: &[Sortie] = &[
     Sortie {
@@ -129,6 +129,20 @@ pub const SORTIES: &[Sortie] = &[
         id: "pits_json",
         nature: "metadata",
         suffix: "_hemi-{hemi}_pits.json",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "regions",
+        nature: "field",
+        suffix: "_hemi-{hemi}_desc-multibounti43_regions.shape.gii",
+        required: false,
+        per_hemi: true,
+    },
+    Sortie {
+        id: "regions_json",
+        nature: "metadata",
+        suffix: "_hemi-{hemi}_desc-multibounti43_regions.json",
         required: false,
         per_hemi: true,
     },
