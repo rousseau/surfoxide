@@ -39,6 +39,7 @@ mod phantom;
 mod pits;
 mod pitsmatch;
 mod profile;
+mod regions;
 mod register;
 mod white;
 
@@ -257,6 +258,8 @@ enum Command {
     Pits(pits::PitsArgs),
     /// Appariement des puits de deux séances par leur correspondance longitudinale (I5 avec I4)
     PitsMatch(pitsmatch::PitsMatchArgs),
+    /// Régions corticales d'une blanche tirées d'une segmentation (lobes de multi-BOUNTI-43 ; plan d'intégration, I5)
+    Regions(regions::RegionsArgs),
     /// Courbure moyenne et profondeur sulcale DPF* d'une surface fermée
     Depth {
         /// Surface (GIfTI, VTP, PLY, STL, FreeSurfer)
@@ -743,6 +746,7 @@ fn main() -> ExitCode {
         Command::Profile(args) => profile::run(&args),
         Command::Pits(args) => pits::run(&args),
         Command::PitsMatch(args) => pitsmatch::run(&args),
+        Command::Regions(args) => regions::run(&args),
         Command::Depth {
             surface,
             alpha,

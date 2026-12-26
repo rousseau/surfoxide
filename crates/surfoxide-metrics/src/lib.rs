@@ -15,8 +15,10 @@ pub mod geodesic;
 pub mod hull;
 pub mod laplacian;
 pub mod pits;
+pub mod regions;
 pub mod sparse;
 
 pub use curvature::{curvature, Curvature};
 pub use depth::{depth_potential, dpf_star, DpfStar, Length};
 pub use pits::{slam_depth, sulcal_pits, sulcal_pits_masked, Pit, PitParams, Pits};
+pub use regions::{project_labels, RegionParams, Regions};
